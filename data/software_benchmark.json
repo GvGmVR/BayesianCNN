@@ -1,0 +1,163 @@
+{
+  "environment": {
+    "cpu": "Intel(R) Core(TM) i7-8565U CPU @ 1.80GHz",
+    "torch": "2.14.1+cpu",
+    "threads": 4,
+    "python": "3.13.5",
+    "os": "Windows-11-10.0.26200-SP0"
+  },
+  "full_model": {
+    "model": "Bayesian ResNet-18 (torchvision ImageNet weights), MC Dropout p=0.25 on layer4[1] input and fc input",
+    "input": "synthetic 224x224 street frame with pedestrian (data/synthetic_frame.png)",
+    "samples_requested": 20,
+    "trials": 7,
+    "eps": 0.0001,
+    "s_min": 4,
+    "k": 2,
+    "case1": {
+      "label": "Case 1: PyTorch CPU naive",
+      "latency_ms_median": 1195.2986000105739,
+      "latency_ms_min": 1170.534899982158,
+      "latency_ms_max": 1260.090499999933,
+      "samples_executed": 20,
+      "per_pass_ms": 59.76493000052869,
+      "cached_bytes": 0,
+      "top1": 781,
+      "top1_prob": 0.31558287143707275,
+      "predictive_entropy": 2.9638657569885254,
+      "mutual_information": 1.0916041135787964,
+      "mean_class_variance": 0.0002324762026546523,
+      "top1_variance": 0.10639847815036774,
+      "top1_label": "scoreboard"
+    },
+    "case2": {
+      "label": "Case 2: PyTorch CPU IC + early exit",
+      "latency_ms_median": 290.52529996261,
+      "latency_ms_min": 270.27999999700114,
+      "latency_ms_max": 344.4197999779135,
+      "samples_executed": 20,
+      "cached_bytes": 100352,
+      "cached_shape": [
+        1,
+        512,
+        7,
+        7
+      ],
+      "top1": 781,
+      "top1_prob": 0.31558287143707275,
+      "predictive_entropy": 2.9638657569885254,
+      "mutual_information": 1.0916041135787964,
+      "mean_class_variance": 0.0002324762026546523,
+      "top1_variance": 0.10639847815036774,
+      "top1_label": "scoreboard"
+    },
+    "trunk_ms": 47.514399979263544,
+    "head_ms": 9.46299999486655,
+    "head_fraction_of_pass": 0.166083394453996,
+    "per_pass_outputs_identical": true,
+    "running_mean_class_variance": [
+      0.0,
+      0.00020354267326183617,
+      0.00021577528968919069,
+      0.00022648778394795954,
+      0.00023392229923047125,
+      0.00022538733901455998,
+      0.00020834592578466982,
+      0.00023242768656928092,
+      0.00023851744481362402,
+      0.00022200598323252052,
+      0.0002652859257068485,
+      0.0002449974126648158,
+      0.0002730491978581995,
+      0.00027295673498883843,
+      0.0002685045183170587,
+      0.0002644248306751251,
+      0.00025485322112217546,
+      0.00024935550754889846,
+      0.00024074927205219865,
+      0.0002324762026546523
+    ],
+    "variance_deltas": [
+      0.0,
+      0.1197456419467926,
+      0.04188879579305649,
+      0.010194562375545502,
+      0.01114373654127121,
+      0.01210902538150549,
+      0.009168319404125214,
+      0.03865182027220726,
+      0.024306003004312515,
+      0.006823871284723282,
+      0.051012467592954636,
+      0.008947998285293579,
+      0.03344324976205826,
+      0.013747891411185265,
+      0.002585317939519882,
+      0.005740735679864883,
+      0.005761757493019104,
+      0.004130004905164242,
+      0.005459137260913849,
+      0.0038322359323501587
+    ],
+    "eps_sweep_estimated": [
+      {
+        "eps": 0.1,
+        "samples_executed": 5,
+        "est_latency_ms": 94.8293999535963,
+        "top1_matches_full_S": false
+      },
+      {
+        "eps": 0.03,
+        "samples_executed": 5,
+        "est_latency_ms": 94.8293999535963,
+        "top1_matches_full_S": false
+      },
+      {
+        "eps": 0.01,
+        "samples_executed": 16,
+        "est_latency_ms": 198.92239989712834,
+        "top1_matches_full_S": true
+      },
+      {
+        "eps": 0.003,
+        "samples_executed": 20,
+        "est_latency_ms": 236.77439987659454,
+        "top1_matches_full_S": true
+      },
+      {
+        "eps": 0.001,
+        "samples_executed": 20,
+        "est_latency_ms": 236.77439987659454,
+        "top1_matches_full_S": true
+      },
+      {
+        "eps": 0.0001,
+        "samples_executed": 20,
+        "est_latency_ms": 236.77439987659454,
+        "top1_matches_full_S": true
+      }
+    ]
+  },
+  "tile": {
+    "workload": "ResNet-18 tile: 4x4x64 stem activations, 4 x 1x1 layers (layer1 centre taps), N=4, B=2",
+    "samples_requested": 20,
+    "reps": 300,
+    "eps": 40,
+    "case1": {
+      "label": "Case 1 (tile): PyTorch CPU naive",
+      "latency_ms_median": 8.45989998197183,
+      "latency_ms_min": 5.257499986328185,
+      "samples_executed": 20,
+      "layers_run": 80,
+      "bit_exact_vs_hardware_model": true
+    },
+    "case2": {
+      "label": "Case 2 (tile): PyTorch CPU IC + early exit",
+      "latency_ms_median": 4.973200004315004,
+      "latency_ms_min": 2.5147999986074865,
+      "samples_executed": 9,
+      "layers_run": 20,
+      "bit_exact_vs_hardware_model": true
+    }
+  }
+}

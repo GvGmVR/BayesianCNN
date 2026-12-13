@@ -1,0 +1,75 @@
+{
+  "model": "torchvision resnet18, ResNet18_Weights.DEFAULT (ImageNet)",
+  "input": "synthetic 224x224 street frame with pedestrian (data/synthetic_frame.png), ImageNet normalisation",
+  "tile": {
+    "source": "stem output conv1-bn1-relu-maxpool [64, 56, 56]",
+    "row": 24,
+    "col": 27,
+    "size": 4,
+    "activation_scale": 0.019019492967860905,
+    "int8_min": 0,
+    "int8_max": 127,
+    "int4_fraction": 0.2900390625
+  },
+  "layers": [
+    {
+      "source": "layer1.0.conv1",
+      "bn": "layer1.0.bn1",
+      "kernel": "3x3 centre tap, BN scale folded",
+      "weight_scale": 0.002948851566615067,
+      "shift": 8,
+      "relu": 1,
+      "pool": 0,
+      "geometry": [
+        4,
+        4
+      ]
+    },
+    {
+      "source": "layer1.0.conv2",
+      "bn": "layer1.0.bn2",
+      "kernel": "3x3 centre tap, BN scale folded",
+      "weight_scale": 0.006069142987408976,
+      "shift": 5,
+      "relu": 1,
+      "pool": 0,
+      "geometry": [
+        4,
+        4
+      ]
+    },
+    {
+      "source": "layer1.1.conv1",
+      "bn": "layer1.1.bn1",
+      "kernel": "3x3 centre tap, BN scale folded",
+      "weight_scale": 0.0019966722942712737,
+      "shift": 7,
+      "relu": 1,
+      "pool": 1,
+      "geometry": [
+        4,
+        4
+      ]
+    },
+    {
+      "source": "layer1.1.conv2",
+      "bn": "layer1.1.bn2",
+      "kernel": "3x3 centre tap, BN scale folded",
+      "weight_scale": 0.008247172738623432,
+      "shift": 7,
+      "relu": 0,
+      "pool": 1,
+      "geometry": [
+        2,
+        2
+      ]
+    }
+  ],
+  "schedule": {
+    "N": 4,
+    "B": 2,
+    "S": 20,
+    "mcd": "filter-wise, keep p = 0.5 (N_LFSR = 1)"
+  },
+  "note": "BatchNorm biases are not representable (per-layer quant_bias only) and are dropped."
+}
