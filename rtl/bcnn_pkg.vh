@@ -29,7 +29,53 @@
 `define KERNEL_DIM_WIDTH  4  // Width for KH, KW, KL
 `define STRIDE_WIDTH  3      // Width for Stride
 
-`define FIFO_DEPTH 512
+`define FIFO_DEPTH 512   // legacy (old weight FIFO), unused since the weight memory
+
+// Weight memory (Step 2): PF banks, each PC bytes wide, WEIGHT_DEPTH words deep
+`define WEIGHT_DEPTH 2048
+`define WEIGHT_ADDR_WIDTH 11 // $clog2(WEIGHT_DEPTH)
+// Per-filter scale / bias memory: BIAS_DEPTH entries in PF banks
+`define BIAS_DEPTH 1024
+`define BIAS_ADDR_WIDTH 10   // $clog2(BIAS_DEPTH)
+`define PAD_WIDTH 3          // per-side zero padding 0..7
+
+// -------------------------------------------------------------
+// Layer descriptor (one entry per layer, written by the host)
+// Field LSB positions and widths; widths are fixed so the host
+// format does not change with the RTL parameters.
+// -------------------------------------------------------------
+`define DESC_WIDTH      160
+`define DESC_DIM_W      16
+`define DESC_TILE_W     10
+`define DESC_K_W        4
+`define DESC_STRIDE_W   3
+`define DESC_PAD_W      3
+`define DESC_ADDR_W     16
+`define DESC_SHIFT_W    5
+`define DESC_H_IN       0    // input rows (of this strip)
+`define DESC_W_IN       16   // input columns
+`define DESC_H_OUT      32   // convolution output rows (before pooling)
+`define DESC_W_OUT      48   // convolution output columns (before pooling)
+`define DESC_C_TILES    64   // input channel tiles  (C / PC)
+`define DESC_F_TILES    74   // output filter tiles  (F / PF)
+`define DESC_KH         84
+`define DESC_KW         88
+`define DESC_STRIDE     92
+`define DESC_PAD_T      95
+`define DESC_PAD_B      98   // informative: bottom / right padding follow from H_out, W_out
+`define DESC_PAD_L      101
+`define DESC_PAD_R      104
+`define DESC_W_BASE     107  // first weight-memory word of this layer
+`define DESC_B_BASE     123  // first scale/bias entry (multiple of PF)
+`define DESC_SHIFT      139  // requantizer shift
+`define DESC_RELU_IN    144  // zero negative inputs on the read path
+`define DESC_RELU_OUT   145  // ReLU after the requantizer
+`define DESC_POOL       146  // 2 bits, POOL_MODE_*
+`define DESC_SC_WRITE   148  // write the layer output into the SC buffer
+`define DESC_SC_ADD     149  // add the SC buffer to the layer output
+`define DESC_REUSE      150  // reuse the previous layer's input bank (no ingress)
+`define DESC_EGRESS     151  // drive layer_features_out
+`define DESC_PREFETCH   152  // input does not depend on the previous layer (may ingress early)
 
 // Stage 2
 `define LFSR_WIDTH 128

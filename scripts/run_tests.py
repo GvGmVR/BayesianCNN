@@ -41,6 +41,8 @@ def tests():
     return {
         "stage1": (g("rtl/stage1_buffers/*.v", "test_benches/tb_stage1_top.v"), [], []),
         "adder": (g("rtl/stage3_pe_array/adder_tree.v", "test_benches/tb_adder_tree.v"), [], []),
+        "params": (g("rtl/stage1_buffers/weight_memory.v", "rtl/stage3_pe_array/quant_param_memory.v",
+                     "rtl/layer_desc_table.v", "test_benches/tb_param_memories.v"), [], []),
         "stage2": (g("rtl/stage2_sampler/*.v", "test_benches/tb_bernoulli_sampler.v"), [], []),
         "stage3": (g("rtl/stage3_pe_array/*.v", "test_benches/tb_processing_engine.v"), [], []),
         "stage4": (g("rtl/stage2_sampler/*.v", "rtl/stage4_functional/*.v",

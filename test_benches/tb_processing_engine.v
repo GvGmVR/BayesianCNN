@@ -12,6 +12,13 @@ module tb_processing_engine;
     reg [`QUANT_SHIFT_WIDTH-1:0] quant_shift;   
     reg signed [`QUANT_BIAS_WIDTH-1:0] quant_bias;
 
+    // Per-filter scale / bias (Step 2). pf_mode=0 broadcasts the scalars above.
+    reg pf_mode;
+    reg [(`PF*`QUANT_SCALE_WIDTH)-1:0] scale_pf;
+    reg [(`PF*`QUANT_BIAS_WIDTH)-1:0] bias_pf;
+    wire [(`PF*`QUANT_SCALE_WIDTH)-1:0] scale_vec = pf_mode ? scale_pf : {`PF{quant_scale}};
+    wire [(`PF*`QUANT_BIAS_WIDTH)-1:0] bias_vec = pf_mode ? bias_pf : {`PF{quant_bias}};
+
     wire [(`PF*`PV*`DATA_WIDTH-1):0] pe_features_out;
     wire features_valid;
 
@@ -20,9 +27,7 @@ module tb_processing_engine;
         .PC(`PC),
         .PF(`PF),
         .PV(`PV),
-        .LOG2_PC(`LOG2_PC),
         .MULT_OUT_WIDTH(`MULT_OUT_WIDTH),
-        .ADDR_TREE_WIDTH(`ADDR_TREE_WIDTH),
         .ACCUM_WIDTH(`ACCUM_WIDTH),
         .QUANT_SCALE_WIDTH(`QUANT_SCALE_WIDTH),
         .QUANT_SHIFT_WIDTH(`QUANT_SHIFT_WIDTH),
@@ -35,9 +40,9 @@ module tb_processing_engine;
         .relu_en(relu_en),
         .pe_data_in(pe_data_in),
         .pe_weight_in(pe_weight_in),
-        .quant_scale(quant_scale),
+        .quant_scale(scale_vec),
         .quant_shift(quant_shift),
-        .quant_bias(quant_bias),
+        .quant_bias(bias_vec),
         .pe_features_out(pe_features_out),
         .features_valid(features_valid)
     );
@@ -68,6 +73,9 @@ module tb_processing_engine;
         quant_scale = 16'd1;
         quant_shift = 5'd0;
         quant_bias = 32'd0;
+        pf_mode = 0;
+        scale_pf = 0;
+        bias_pf = 0;
         error_count=0;
 
         $display("   STARTING STAGE 3 (NNE PROCESSING ENGINE) TESTBENCH");
@@ -191,6 +199,39 @@ module tb_processing_engine;
         end else begin
             $display("[TEST 4 PASSED] ReLU bypass verified (retained signed negative value).");
         end
+
+        // TEST CASE 5: per-filter scale and bias (one step, only channel 0 = 1)
+        $display("\n[TEST 5] Per-filter scale / bias: out[f] = (f %% 3 + 1) + (f - 20)...");
+        #20;
+        relu_en = 1'b0;
+        quant_shift = 5'd0;
+        pf_mode = 1'b1;
+        pe_data_in = 0;
+        pe_weight_in = 0;
+        for(f=0; f<`PF; f=f+1) begin
+            pe_data_in[f*`PC*8 +: 8] = 8'sd1;
+            pe_weight_in[f*`PC*8 +: 8] = 8'sd1;
+            scale_pf[f*`QUANT_SCALE_WIDTH +: `QUANT_SCALE_WIDTH] = (f % 3) + 1;
+            bias_pf[f*`QUANT_BIAS_WIDTH +: `QUANT_BIAS_WIDTH] = f - 20;
+        end
+        @(negedge clk);
+        valid_in = 1'b1;
+        window_done = 1'b1;
+        @(negedge clk);
+        valid_in = 1'b0;
+        window_done = 1'b0;
+        while (!features_valid) @(negedge clk);
+        c = 0;
+        for(f=0; f<`PF; f=f+1) begin
+            step = (f % 3) + 1 + f - 20;
+            if(step > 127) step = 127;
+            if($signed(pe_features_out[f*8 +: 8]) !== step) begin
+                $display("[ERROR] Filter %0d: got %0d, expected %0d", f, $signed(pe_features_out[f*8 +: 8]), step);
+                error_count = error_count + 1;
+                c = c + 1;
+            end
+        end
+        if(c == 0) $display("[TEST 5 PASSED] Every filter used its own scale and bias.");
 
         //Final summary
         #50;

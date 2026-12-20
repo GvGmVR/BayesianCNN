@@ -14,9 +14,9 @@
 //   - relu_en         : 1-bit flag to enable or bypass ReLU activation.
 //   - pe_data_in      : Replicated input feature bus from Stage 1 Tree Fan-Out.
 //   - pe_weight_in    : Parallel filter weight bus from Stage 1 Weight Buffer.
-//   - quant_scale     : 16-bit fixed-point scale factor.
-//   - quant_shift     : 5-bit right shift amount.
-//   - quant_bias      : 32-bit layer bias value.
+//   - quant_scale     : PF x 16-bit per-filter scale factors (filter f at f*16).
+//   - quant_shift     : 5-bit right shift amount (per layer).
+//   - quant_bias      : PF x 32-bit per-filter biases (filter f at f*32).
 //
 // Architectural Outputs:
 //   - pe_features_out : PF x PV parallel 8-bit output features (64 bytes = 512 bits).
@@ -49,9 +49,9 @@ module processing_engine #(
     input wire [(PF*PV*PC*DATA_WIDTH-1):0] pe_weight_in,
 
     //quantization parameters
-    input wire signed [QUANT_SCALE_WIDTH-1:0] quant_scale,
+    input wire [(PF*QUANT_SCALE_WIDTH)-1:0] quant_scale,
     input wire [QUANT_SHIFT_WIDTH-1:0] quant_shift,
-    input wire signed [QUANT_BIAS_WIDTH-1:0] quant_bias,
+    input wire [(PF*QUANT_BIAS_WIDTH)-1:0] quant_bias,
 
     // Final Processed Output (PF Filter Pixels)
     output wire signed [PF*PV*DATA_WIDTH-1:0] pe_features_out,
@@ -89,9 +89,9 @@ module processing_engine #(
                 .relu_en(relu_en),
                 .data_vec(pu_data_slice),
                 .weight_vec(pu_weight_slice),
-                .quant_scale(quant_scale),
+                .quant_scale(quant_scale[f*QUANT_SCALE_WIDTH +: QUANT_SCALE_WIDTH]),
                 .quant_shift(quant_shift),
-                .quant_bias(quant_bias),
+                .quant_bias(quant_bias[f*QUANT_BIAS_WIDTH +: QUANT_BIAS_WIDTH]),
                 .feature_out(pe_features_out[(f+1)*DATA_WIDTH-1 : f*DATA_WIDTH]),
                 .feature_valid(pu_valid_bus[f])
             );

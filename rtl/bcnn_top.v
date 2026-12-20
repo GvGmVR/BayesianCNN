@@ -486,9 +486,9 @@ module bcnn_top #(
         .relu_en(relu_en),
         .pe_data_in(pe_data_out),
         .pe_weight_in(pe_weight_out),
-        .quant_scale(quant_scale),
+        .quant_scale({PF{quant_scale}}),
         .quant_shift(quant_shift_eff),
-        .quant_bias(quant_bias),
+        .quant_bias({PF{quant_bias}}),
         .pe_features_out(pe_features_out),
         .features_valid(pe_features_valid)
     );
