@@ -32,9 +32,9 @@
 module processing_unit #(
     parameter DATA_WIDTH = `DATA_WIDTH,
     parameter PC = `PC,
-    parameter LOG2_PC = `LOG2_PC,
+    parameter LOG2_PC = $clog2(PC),
     parameter MULT_OUT_WIDTH = `MULT_OUT_WIDTH,
-    parameter ADDR_TREE_WIDTH = `ADDR_TREE_WIDTH,
+    parameter ADDR_TREE_WIDTH = MULT_OUT_WIDTH + $clog2(PC),
     parameter ACCUM_WIDTH = `ACCUM_WIDTH,
     parameter QUANT_SCALE_WIDTH = `QUANT_SCALE_WIDTH,
     parameter QUANT_SHIFT_WIDTH = `QUANT_SHIFT_WIDTH,

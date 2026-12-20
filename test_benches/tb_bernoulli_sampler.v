@@ -15,6 +15,51 @@ module tb_bernoulli_sampler;
     wire mask_empty;
     wire mask_full;
     wire [`MASK_FIFO_ADDR:0] mask_count;
+    wire sampler_ready;
+
+    // Independent reference model of the mask stream (LFSR + warm-up + SIPO order)
+    reg [`LFSR_WIDTH-1:0] ref_state;
+    reg [`PF-1:0] ref_word;
+    integer ref_words, warm_cycles, k;
+    integer w,b,ones_count, total_bits,error_count;
+
+    task ref_seed(input [`LFSR_WIDTH-1:0] seed);
+        integer n;
+        begin
+            ref_state = (|seed) ? seed : 128'hACE1_BEEF_CAFE_1234_5678_9ABC_DEF0_1357;
+            for(n=0; n<`LFSR_WIDTH; n=n+1) ref_shift;
+            ref_words = 0;
+        end
+    endtask
+
+    task ref_shift;
+        begin
+            ref_state = {ref_state[`LFSR_WIDTH-2:0],
+                         ref_state[`LFSR_TAP1]^ref_state[`LFSR_TAP2]^ref_state[`LFSR_TAP3]^ref_state[`LFSR_TAP4]};
+        end
+    endtask
+
+    // Next PF-bit word: first bit lands in the MSB (SIPO shifts left)
+    task ref_next;
+        integer n;
+        begin
+            for(n=0; n<`PF; n=n+1) begin
+                ref_word = {ref_word[`PF-2:0], ref_state[`LFSR_WIDTH-1]};
+                ref_shift;
+            end
+            ref_words = ref_words + 1;
+        end
+    endtask
+
+    task check_word(input [`PF-1:0] got);
+        begin
+            ref_next;
+            if(got !== ref_word) begin
+                $display("[ERROR] Mask word %0d: got 0x%0h, expected 0x%0h", ref_words-1, got, ref_word);
+                error_count = error_count + 1;
+            end
+        end
+    endtask
 
     bernoulli_sampler #(
         .PF(`PF),
@@ -33,12 +78,12 @@ module tb_bernoulli_sampler;
         .mask_valid(mask_valid),
         .mask_empty(mask_empty),
         .mask_full(mask_full),
-        .mask_count(mask_count)
+        .mask_count(mask_count),
+        .sampler_ready(sampler_ready)
     );
 
     always #2.27 clk = ~ clk;
 
-    integer w,b,ones_count, total_bits,error_count;
     reg [`PF-1:0] popped_word;
     real measured_prob;
 
@@ -76,8 +121,25 @@ module tb_bernoulli_sampler;
 
         // TEST CASE 2 & 3: Background Generation & FIFO Filling
         $display("\n[TEST 2 & 3] Enabling Sampler & generating masks into FIFO...");
-        @(posedge clk);
+        ref_seed(128'd0); // reset seed = DEFAULT_SEED
+        @(negedge clk);
         sampler_en=1;
+        // D14: LFSR_WIDTH warm-up cycles with no mask produced
+        warm_cycles = 0;
+        while(!sampler_ready) begin
+            @(negedge clk);
+            warm_cycles = warm_cycles + 1;
+            if(mask_count != 0) begin
+                $display("[ERROR] Mask word produced during warm-up");
+                error_count = error_count + 1;
+            end
+        end
+        if(warm_cycles != `LFSR_WIDTH) begin
+            $display("[ERROR] Warm-up lasted %0d cycles, expected %0d", warm_cycles, `LFSR_WIDTH);
+            error_count = error_count + 1;
+        end else begin
+            $display("  -> Warm-up: %0d cycles discarded before the first mask bit.", warm_cycles);
+        end
 
         // FIFO accumulates min 5 words (5 * 64 cycles = ~320 cycles)
         while (mask_count < 5) begin
@@ -104,6 +166,7 @@ module tb_bernoulli_sampler;
             @(negedge clk);
             mask_pop = 0;
             $display("  -> Popped Mask Word %0d: 0x%016X (Count Remaining: %0d)", w, popped_word, mask_count);
+            check_word(popped_word);
             if(popped_word == {`PF{1'b0}})begin 
                 $display("[WARNING] Popped all-zero mask word (unlikely with valid LFSR).");
             end
@@ -123,6 +186,7 @@ module tb_bernoulli_sampler;
             mask_pop = 1;
             @(negedge clk);
             mask_pop = 0;
+            check_word(popped_word);
             for (b=0;b<`PF;b=b+1)begin 
                 if(popped_word[b] == 1'b1) begin 
                     ones_count = ones_count + 1;    
@@ -144,13 +208,34 @@ module tb_bernoulli_sampler;
 
         // TEST CASE 6: Seed Reload Verification
         $display("\n[TEST 6] Testing Seed Reload...");
-        @(posedge clk);
+        @(negedge clk);
         seed_in =  { {(`LFSR_WIDTH-16){1'b0}}, 16'hBEEF };
         load_seed=1;
-        @(posedge clk);
+        @(negedge clk);
         load_seed=0;
-        #20;
-        $display("[TEST 6 PASSED] Seed reload accepted without lockup.");
+        if(mask_count != 0 || sampler_ready) begin
+            $display("[ERROR] Seed load did not flush the FIFO / restart warm-up (count=%0d ready=%b)", mask_count, sampler_ready);
+            error_count = error_count + 1;
+        end
+        ref_seed(seed_in);
+        warm_cycles = 0;
+        while(!sampler_ready) begin
+            @(negedge clk);
+            warm_cycles = warm_cycles + 1;
+        end
+        if(warm_cycles != `LFSR_WIDTH) begin
+            $display("[ERROR] Re-seed warm-up lasted %0d cycles", warm_cycles);
+            error_count = error_count + 1;
+        end
+        for (w=0;w<8;w=w+1) begin
+            while (!mask_valid) @(negedge clk);
+            popped_word = mask_out;
+            mask_pop = 1;
+            @(negedge clk);
+            mask_pop = 0;
+            check_word(popped_word);
+        end
+        $display("[TEST 6 PASSED] Seed reload flushes the FIFO, repeats warm-up, and the new stream matches the reference.");
     
         #50;
         if (error_count == 0) begin

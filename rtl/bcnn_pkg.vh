@@ -43,9 +43,9 @@
 `define MASK_FIFO_ADDR 6  // 2^6 addresses in MASK_FIFO
 
 //stage 3
-`define LOG2_PC 6  // $clog2(PC) -> log2(64) = 6 levels
+`define LOG2_PC 6  // $clog2(PC) -> log2(64) = 6 levels (default only; Stage 3 modules derive it from PC)
 `define MULT_OUT_WIDTH 16
-`define ADDR_TREE_WIDTH 22  // 16 bit + log2(64)
+`define ADDR_TREE_WIDTH 22  // 16 bit + log2(64) (default only; Stage 3 modules derive MULT_OUT_WIDTH + $clog2(PC))
 `define ACCUM_WIDTH 32
 `define QUANT_SCALE_WIDTH 16   // 16-bit fixed-point quantization scale multiplier
 `define QUANT_SHIFT_WIDTH 5

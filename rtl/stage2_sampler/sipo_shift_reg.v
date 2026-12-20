@@ -9,6 +9,7 @@
 //
 // Architectural Inputs:
 //   - clk, rst_n    : Clock (220 MHz) and active-low reset.
+//   - flush         : Synchronous clear of the partial word (seed reload).
 //   - shift_en      : Enable signal indicating a valid bit is arriving.
 //   - bit_in        : 1-bit random input from LFSR / Bit-wise logic.
 //
@@ -27,7 +28,7 @@ module sipo_shift_reg #(
     parameter PF            = `PF,
     parameter CNT_WIDTH     = `SIPO_CNT_WIDTH
 )(
-    input clk,rst_n,shift_en,bit_in,
+    input clk,rst_n,flush,shift_en,bit_in,
 
     output reg [PF-1:0] parallel_mask,
     output reg word_valid
@@ -40,6 +41,10 @@ module sipo_shift_reg #(
             shift_reg <= {PF{1'b0}};
             bit_cnt <= {CNT_WIDTH{1'b0}};
             parallel_mask <= {PF{1'b0}};
+            word_valid <= 1'b0;
+        end else if(flush) begin
+            shift_reg <= {PF{1'b0}};
+            bit_cnt <= {CNT_WIDTH{1'b0}};
             word_valid <= 1'b0;
         end else if(shift_en) begin 
             shift_reg <= {shift_reg[PF-2:0], bit_in};

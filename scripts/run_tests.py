@@ -40,6 +40,7 @@ def all_rtl():
 def tests():
     return {
         "stage1": (g("rtl/stage1_buffers/*.v", "test_benches/tb_stage1_top.v"), [], []),
+        "adder": (g("rtl/stage3_pe_array/adder_tree.v", "test_benches/tb_adder_tree.v"), [], []),
         "stage2": (g("rtl/stage2_sampler/*.v", "test_benches/tb_bernoulli_sampler.v"), [], []),
         "stage3": (g("rtl/stage3_pe_array/*.v", "test_benches/tb_processing_engine.v"), [], []),
         "stage4": (g("rtl/stage2_sampler/*.v", "rtl/stage4_functional/*.v",

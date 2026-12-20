@@ -259,9 +259,11 @@ module tb_uamh_top;
     endfunction
 
     function integer quant(input integer li, input integer acc);
-        integer v;
+        integer v, sh;
         begin
-            v = (acc * cfg_scale[li] + (cfg_bias[li] <<< cfg_shift[li])) >>> cfg_shift[li];
+            // D13: layers after N-B see a masked input, so the shift drops by N_LFSR
+            sh = (li > run_N - run_B) ? cfg_shift[li] - `N_LFSR : cfg_shift[li];
+            v = (acc * cfg_scale[li] + (cfg_bias[li] <<< sh)) >>> sh;
             if(v > INT_MAX) v = INT_MAX;
             else if(v < INT_MIN) v = INT_MIN;
             if(cfg_relu[li] && v < 0) v = 0;
@@ -812,7 +814,7 @@ module tb_uamh_top;
         $display("\n[TEST 4] Innovation 2: Early exit (S=10, epsilon=%0d, S_min=%0d)...", EE_EPS, EE_MIN);
         test_errors = 0;
         umps_en = 0; utag_en = 0; early_exit_en = 1;
-        setup_net_a(10, 3, 4);
+        setup_net_a(10, 3, 5); // shift 5 - N_LFSR (D13) = effective 4
         run_inference;
         report(4);
         if(early_exit_triggered !== 1 || !(samples_executed < run_S) || rd_at_done !== 1) begin

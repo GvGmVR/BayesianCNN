@@ -148,6 +148,7 @@ module cache_reduction_engine #(
     output wire ic_read_en,
     output wire bypass_feature_extractor,
     output wire mcd_en,
+    output wire layer_input_masked,
     output wire is_final_layer,
     output wire inference_done,
 
@@ -256,6 +257,7 @@ module cache_reduction_engine #(
         .ic_read_en(ic_read_en),
         .bypass_feature_extractor(bypass_feature_extractor),
         .mcd_en(mcd_en),
+        .input_masked(layer_input_masked),
         .is_final_layer(is_final_layer),
         .inference_done(inference_done),
         .early_exit_en(early_exit_en),

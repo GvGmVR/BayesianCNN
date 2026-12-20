@@ -228,6 +228,7 @@ module bcnn_top #(
 
     // Stage 5 wires
     wire s5_busy, s5_ic_write_en, s5_ic_read_en, s5_bypass, s5_mcd_en, s5_is_final;
+    wire s5_input_masked;
     wire s5_eval_pending;
     wire [SAMPLE_CNT_WIDTH-1:0] s5_sample_idx;
     wire [LAYER_CNT_WIDTH-1:0] s5_layer_idx;
@@ -313,6 +314,18 @@ module bcnn_top #(
     end
 
     assign busy = (state != S_IDLE);
+
+    //--------------------------------------------------------------------------
+    // D13: inverted-dropout rescale. A layer whose input was masked (keep
+    // probability 2^-N_LFSR) multiplies its accumulator by 2^N_LFSR, folded into
+    // the requantizer as a smaller shift. The bias term is not rescaled because
+    // the quantizer adds bias << shift before shifting. The host must keep
+    // quant_shift >= N_LFSR on such layers (otherwise the shift is clamped to 0).
+    //--------------------------------------------------------------------------
+    localparam [QUANT_SHIFT_WIDTH-1:0] KEEP_SHIFT = `N_LFSR;
+    wire [QUANT_SHIFT_WIDTH-1:0] quant_shift_eff =
+        !s5_input_masked ? quant_shift :
+        (quant_shift >= KEEP_SHIFT) ? (quant_shift - KEEP_SHIFT) : {QUANT_SHIFT_WIDTH{1'b0}};
     assign eval_pending = s5_eval_pending;
     assign layer_done = layer_done_r;
 
@@ -474,7 +487,7 @@ module bcnn_top #(
         .pe_data_in(pe_data_out),
         .pe_weight_in(pe_weight_out),
         .quant_scale(quant_scale),
-        .quant_shift(quant_shift),
+        .quant_shift(quant_shift_eff),
         .quant_bias(quant_bias),
         .pe_features_out(pe_features_out),
         .features_valid(pe_features_valid)
@@ -574,6 +587,7 @@ module bcnn_top #(
         .ic_read_en(s5_ic_read_en),
         .bypass_feature_extractor(s5_bypass),
         .mcd_en(s5_mcd_en),
+        .layer_input_masked(s5_input_masked),
         .is_final_layer(s5_is_final),
         .inference_done(inference_done),
         .mean_prediction(mean_prediction),

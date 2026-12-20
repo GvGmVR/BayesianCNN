@@ -28,6 +28,7 @@ module mask_fifo #(
     parameter ADDR_WIDTH = `MASK_FIFO_ADDR
 )(
     input wire clk, rst_n,
+    input wire flush, // synchronous clear (seed reload)
     input wire push,
     input wire [DATA_WIDTH-1:0] din,
     output wire full,
@@ -51,6 +52,10 @@ module mask_fifo #(
 
     always@(posedge clk or negedge rst_n)begin
         if(!rst_n)begin 
+            wr_ptr <= {ADDR_WIDTH{1'b0}};
+            rd_ptr <= {ADDR_WIDTH{1'b0}};
+            count <= {(ADDR_WIDTH+1){1'b0}};
+        end else if(flush) begin
             wr_ptr <= {ADDR_WIDTH{1'b0}};
             rd_ptr <= {ADDR_WIDTH{1'b0}};
             count <= {(ADDR_WIDTH+1){1'b0}};

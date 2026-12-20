@@ -15,10 +15,15 @@
 // Architectural Outputs:
 //   - Mask Bus: PF-bit (64-bit) Bernoulli mask vector (mask_out) to Stage 4.
 //   - Status  : mask_valid, mask_empty, mask_full, and mask_count.
+//   - sampler_ready : High once the LFSR warm-up after reset / load_seed is over.
 //
 // Description:
 //   Generates pseudo-random binary masks with user-defined keep probability p
 //   in the background, overlapping noise generation with convolution compute.
+//   Warm-up (D14): after reset and after every load_seed the LFSRs run for
+//   LFSR_WIDTH cycles with the SIPO stopped, so the seed bits themselves never
+//   reach a mask. load_seed also flushes the SIPO and the mask FIFO, so the
+//   mask stream after a seed load depends only on that seed.
 //==============================================================================
 
 `include "bcnn_pkg.vh"
@@ -41,8 +46,30 @@ module bernoulli_sampler #(
     output wire mask_valid,
     output wire mask_empty,
     output wire mask_full,
-    output wire [FIFO_ADDR:0] mask_count
+    output wire [FIFO_ADDR:0] mask_count,
+    output wire sampler_ready
 );
+
+    localparam WARM_W = $clog2(LFSR_WIDTH+1);
+    localparam [WARM_W-1:0] WARM_CYCLES = LFSR_WIDTH;
+
+    // LFSR warm-up: discard LFSR_WIDTH bits after reset and after every seed load
+    reg [WARM_W-1:0] warm_cnt;
+    wire warming = (warm_cnt != WARM_CYCLES);
+    always @(posedge clk or negedge rst_n) begin
+        if(!rst_n) begin
+            warm_cnt <= {WARM_W{1'b0}};
+        end else if(load_seed) begin
+            warm_cnt <= {WARM_W{1'b0}};
+        end else if(sampler_en && warming) begin
+            warm_cnt <= warm_cnt + 1'b1;
+        end
+    end
+    assign sampler_ready = !warming;
+
+    // During warm-up only the LFSRs advance; afterwards LFSR and SIPO advance together
+    wire lfsr_step = sampler_en && (warming || !mask_full);
+    wire sipo_step = sampler_en && !warming && !mask_full;
 
     wire [N_LFSR-1:0] lfsr_bits;
     wire bernoulli_bit;
@@ -67,7 +94,7 @@ module bernoulli_sampler #(
             ) u_lfsr (
                 .clk(clk),
                 .rst_n(rst_n),
-                .en(sampler_en && !mask_full), // Pause when FIFO is full
+                .en(lfsr_step), // Pause when FIFO is full (after warm-up)
                 .load_seed(load_seed),
                 .seed_in(instance_seed),
                 .lfsr_bit_out(lfsr_bits[i]),
@@ -78,11 +105,12 @@ module bernoulli_sampler #(
 
     sipo_shift_reg #(
         .PF(PF),
-        .CNT_WIDTH(`SIPO_CNT_WIDTH)
+        .CNT_WIDTH($clog2(PF)+1)
     ) u_sipo (
         .clk(clk),
         .rst_n(rst_n),
-        .shift_en(sampler_en && !mask_full),
+        .flush(load_seed),
+        .shift_en(sipo_step),
         .bit_in(bernoulli_bit),
         .parallel_mask(sipo_parallel_word),
         .word_valid(sipo_word_valid)
@@ -95,6 +123,7 @@ module bernoulli_sampler #(
     ) u_mask_fifo (
         .clk(clk),
         .rst_n(rst_n),
+        .flush(load_seed),
         .push(sipo_word_valid),
         .din(sipo_parallel_word),
         .full(mask_full),

@@ -82,6 +82,7 @@ module mc_sample_controller #(
     output wire ic_read_en,
     output wire bypass_feature_extractor,
     output wire mcd_en,
+    output wire input_masked,
     output wire is_final_layer,
     output reg inference_done,
 
@@ -110,6 +111,10 @@ module mc_sample_controller #(
 
     // MCD sits on the outputs of layers N-B..N-1, i.e. the inputs of the B Bayesian layers
     assign mcd_en = busy && (cfg_B != {LAYER_CNT_WIDTH{1'b0}}) && (layer_idx >= det_layers) && (layer_idx < cfg_N);
+
+    // Layers N-B+1..N consume a dropped-out input: their requantizer folds in
+    // the 1/keep rescale (D13)
+    assign input_masked = busy && (cfg_B != {LAYER_CNT_WIDTH{1'b0}}) && (layer_idx > det_layers);
 
     always @(posedge clk or negedge rst_n) begin
         if(!rst_n) begin

@@ -26,9 +26,9 @@
 module mac_unit #(
     parameter DATA_WIDTH = `DATA_WIDTH,
     parameter PC = `PC,
-    parameter LOG2_PC = `LOG2_PC,
+    parameter LOG2_PC = $clog2(PC),
     parameter MULT_OUT_WIDTH = `MULT_OUT_WIDTH,
-    parameter ADDR_TREE_WIDTH = `ADDR_TREE_WIDTH
+    parameter ADDR_TREE_WIDTH = MULT_OUT_WIDTH + $clog2(PC)
 )(
     input wire clk,rst_n,valid_in,
     input wire [(PC*DATA_WIDTH-1):0] data_vec,

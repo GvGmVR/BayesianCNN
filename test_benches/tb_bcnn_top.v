@@ -190,10 +190,13 @@ module tb_bcnn_top;
     endfunction
 
     // Linear quantizer + saturation + optional ReLU (Stage 3 golden)
+    localparam QN = N_RUN, QB = B_RUN;
     function integer quant(input integer li, input integer acc);
-        integer v;
+        integer v, sh;
         begin
-            v = (acc * cfg_scale[li] + (cfg_bias[li] <<< cfg_shift[li])) >>> cfg_shift[li];
+            // D13: layers after N-B see a masked input, so the shift drops by N_LFSR
+            sh = (li > QN - QB) ? cfg_shift[li] - `N_LFSR : cfg_shift[li];
+            v = (acc * cfg_scale[li] + (cfg_bias[li] <<< sh)) >>> sh;
             if(v > INT_MAX) v = INT_MAX;
             else if(v < INT_MIN) v = INT_MIN;
             if(cfg_relu[li] && v < 0) v = 0;
