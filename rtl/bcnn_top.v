@@ -20,6 +20,11 @@
 //                             one filter per beat; weights stay resident for
 //                             all MC samples.
 //   - qparam_wr_en/addr/scale/bias : per-filter requantization parameters.
+//   - wready_set, wready_layer, wready_clear : per-layer "weights ready"
+//                             flags. A layer does not start computing until
+//                             the host has set its flag, so the host may
+//                             write the weights of later layers while earlier
+//                             layers compute (the write port is independent).
 //   - dram_data_valid, dram_data_in : layer input stream (PC bytes per beat,
 //                             (c_tile, h, w) order).
 //   - load_seed, seed_in    : Stage 2 LFSR re-seeding (starts the warm-up).
@@ -37,6 +42,9 @@
 //                             ((f_tile, h, w) order, only if egress_en).
 //   - layer_done            : 1-cycle strobe once a layer has fully drained.
 //   - sc_overflow           : Sticky: a shortcut map was larger than SC_DEPTH.
+//   - perf_valid, perf_layer, perf_ingress_cycles, perf_compute_cycles,
+//     perf_stall_cycles, perf_prefetch_cycles : per-layer cycle counters,
+//                             updated with layer_done (see the controller).
 //   - current_layer, current_sample : layer / MC sample being executed.
 //   - ic_*, high_u_cached_count, low_u_bypassed_count, current_line_u_tag,
 //     early_exit_triggered, samples_executed, eval_pending : UAMH telemetry
@@ -48,7 +56,9 @@
 //   of a layer comes from DRAM, from the same bank again (reuse_input), or,
 //   for layer N-B+1 of samples 2..S, from the on-chip IC buffer with a fresh
 //   MCD mask (Sec. IV-B, Fig. 11(c)); layers 1..N-B are skipped for those
-//   samples. The RAG walks filter tiles outermost, so one input bank serves
+//   samples. A layer whose descriptor has the prefetch flag (row strips of
+//   layer 1) is loaded into the free bank while the previous layer computes,
+//   so its ingress is hidden. The RAG walks filter tiles outermost, so one input bank serves
 //   all F/PF tiles. The weight address and the filter tile travel with each
 //   read: the weight memory answers in the data BRAM's cycle, and the per-
 //   filter scale/bias row is read two cycles later so it reaches the
@@ -117,6 +127,11 @@ module bcnn_top #(
     input wire signed [QUANT_SCALE_WIDTH-1:0] qparam_wr_scale,
     input wire signed [QUANT_BIAS_WIDTH-1:0] qparam_wr_bias,
 
+    // Per-layer weights-ready handshake
+    input wire wready_set,
+    input wire [LAYER_CNT_WIDTH-1:0] wready_layer,
+    input wire wready_clear,
+
     // DRAM data ingress (AXI-stream style)
     input wire dram_data_valid,
     output wire dram_data_ready,
@@ -153,6 +168,14 @@ module bcnn_top #(
     output wire [LAYER_CNT_WIDTH-1:0] current_layer,
     output wire [SAMPLE_CNT_WIDTH-1:0] current_sample,
     output wire sc_overflow,
+
+    // Per-layer performance counters (valid with perf_valid = layer_done)
+    output reg perf_valid,
+    output reg [LAYER_CNT_WIDTH-1:0] perf_layer,
+    output reg [31:0] perf_ingress_cycles,
+    output reg [31:0] perf_compute_cycles,
+    output reg [31:0] perf_stall_cycles,
+    output reg [31:0] perf_prefetch_cycles,
 
     // UMPS telemetry (compression ratio = ic_lines_cached x PF x PV / ic_bytes_used)
     output wire [IC_ADDR_WIDTH+1:0] ic_lines_cached,
@@ -243,6 +266,8 @@ module bcnn_top #(
     // Layer descriptor table and the descriptor of the running layer
     //--------------------------------------------------------------------------
     wire [`DESC_WIDTH-1:0] desc_rd;
+    wire [`DESC_WIDTH-1:0] desc_next;          // descriptor of layer_idx + 1 (prefetch)
+    wire [LAYER_CNT_WIDTH-1:0] next_layer_idx = s5_layer_idx + 1'b1;
     reg  [`DESC_WIDTH-1:0] cur;
 
     layer_desc_table #(
@@ -255,8 +280,8 @@ module bcnn_top #(
         .wr_data(desc_wr_data),
         .rd_addr_a(s5_layer_idx),
         .rd_data_a(desc_rd),
-        .rd_addr_b(s5_layer_idx),
-        .rd_data_b()
+        .rd_addr_b(next_layer_idx),
+        .rd_data_b(desc_next)
     );
 
     // Fields of the running layer (zero-extended / truncated to RTL widths)
@@ -296,6 +321,26 @@ module bcnn_top #(
     wire replay_masks_ok = (sampler_mask_count >= need_masks(desc_C_tiles));
     wire layer_masks_ok = (sampler_mask_count >= need_masks(cur_F_tiles));
 
+    // Weights-ready flags, one per layer (host sets them after writing weights)
+    reg [(1<<LAYER_CNT_WIDTH)-1:0] wready;
+    always @(posedge clk or negedge rst_n) begin
+        if(!rst_n) begin
+            wready <= {(1<<LAYER_CNT_WIDTH){1'b0}};
+        end else if(wready_clear) begin
+            wready <= {(1<<LAYER_CNT_WIDTH){1'b0}};
+        end else if(wready_set) begin
+            wready[wready_layer] <= 1'b1;
+        end
+    end
+    wire layer_weights_ok = wready[s5_layer_idx];
+
+    // Prefetch of the next layer's input during this layer's compute: only for
+    // DRAM-fed layers marked prefetch, not reuse, inside the same sample
+    reg pf_issued;                             // next layer's ingress already started
+    reg ing_complete;                          // last started ingress has finished
+    wire next_prefetch = desc_next[`DESC_PREFETCH] && !desc_next[`DESC_REUSE] &&
+                         (s5_layer_idx < total_layers_N) && !src_replay;
+
     //--------------------------------------------------------------------------
     // Layer-level Controller
     //--------------------------------------------------------------------------
@@ -313,7 +358,12 @@ module bcnn_top #(
             ing_H <= {DIM_WIDTH{1'b0}};
             ing_W <= {DIM_WIDTH{1'b0}};
             ing_C_tiles <= {TILE_CNT_WIDTH{1'b0}};
+            pf_issued <= 1'b0;
+            ing_complete <= 1'b0;
         end else begin
+            if(s1_ingress_done) begin
+                ing_complete <= 1'b1;
+            end
             start_ingress_r <= 1'b0;
             start_compute_r <= 1'b0;
             replay_load_r <= 1'b0;
@@ -322,6 +372,7 @@ module bcnn_top #(
             case(state)
                 S_IDLE: begin
                     // Stage 5 latches the configuration on the same edge
+                    pf_issued <= 1'b0;
                     if(start_inference && !s5_busy) begin
                         state <= S_LAYER;
                     end
@@ -332,29 +383,37 @@ module bcnn_top #(
                     end else if(!s5_eval_pending && (!s5_ic_read_en || replay_masks_ok)) begin
                         // An early-exit decision pending blocks the next sample's layer
                         cur <= desc_rd;
-                        ing_H <= desc_rd[`DESC_H_IN +: `DESC_DIM_W];
-                        ing_W <= desc_rd[`DESC_W_IN +: `DESC_DIM_W];
-                        ing_C_tiles <= desc_rd[`DESC_C_TILES +: `DESC_TILE_W];
+                        if(!pf_issued) begin
+                            ing_H <= desc_rd[`DESC_H_IN +: `DESC_DIM_W];
+                            ing_W <= desc_rd[`DESC_W_IN +: `DESC_DIM_W];
+                            ing_C_tiles <= desc_rd[`DESC_C_TILES +: `DESC_TILE_W];
+                        end
                         src_replay <= s5_ic_read_en;
-                        if(desc_reuse && !s5_ic_read_en) begin
+                        if(pf_issued) begin
+                            // Input already (being) loaded during the previous layer
+                            pf_issued <= 1'b0;
+                            state <= S_INGRESS;
+                        end else if(desc_reuse && !s5_ic_read_en) begin
                             // Same input as the previous layer: read the same bank again
                             state <= S_ARM;
                         end else begin
                             // Layer N-B+1 of samples 2..S is fed from the IC buffer
                             replay_load_r <= s5_ic_read_en;
                             start_ingress_r <= 1'b1;
+                            ing_complete <= 1'b0;
                             state <= S_INGRESS;
                         end
                     end
                 end
                 S_INGRESS: begin
-                    if(s1_ingress_done) begin
+                    if(s1_ingress_done || ing_complete) begin
                         state <= S_ARM;
                     end
                 end
                 S_ARM: begin
-                    // Need one mask per filter tile in the FIFO before an MCD layer computes
-                    if(!s5_mcd_en || layer_masks_ok) begin
+                    // Need the layer's weights, and one mask per filter tile in the
+                    // FIFO before an MCD layer computes
+                    if(layer_weights_ok && (!s5_mcd_en || layer_masks_ok)) begin
                         if(!cur[`DESC_REUSE] || src_replay) begin
                             ping_pong_sel <= ~ping_pong_sel; // read the bank just written
                         end
@@ -363,6 +422,15 @@ module bcnn_top #(
                     end
                 end
                 S_COMPUTE: begin
+                    // Start loading the next layer into the free bank
+                    if(!pf_issued && next_prefetch && !s1_ingress_busy && !start_ingress_r) begin
+                        ing_H <= desc_next[`DESC_H_IN +: `DESC_DIM_W];
+                        ing_W <= desc_next[`DESC_W_IN +: `DESC_DIM_W];
+                        ing_C_tiles <= desc_next[`DESC_C_TILES +: `DESC_TILE_W];
+                        start_ingress_r <= 1'b1;
+                        ing_complete <= 1'b0;
+                        pf_issued <= 1'b1;
+                    end
                     if(s1_layer_done) begin
                         drain_cnt <= {DRAIN_CNT_WIDTH{1'b0}};
                         state <= S_DRAIN;
@@ -393,6 +461,48 @@ module bcnn_top #(
     assign layer_done = layer_done_r;
     assign current_layer = s5_layer_idx;
     assign current_sample = s5_sample_idx;
+
+    //--------------------------------------------------------------------------
+    // Per-layer cycle counters, from the cycle the layer is entered (S_LAYER)
+    // to its layer_done:
+    //   ingress  : cycles waiting for the layer's input (S_INGRESS), i.e. the
+    //              ingress time that was not hidden by prefetch
+    //   compute  : compute and pipeline drain (S_COMPUTE, S_DRAIN)
+    //   stall    : waiting for a descriptor slot, masks, weights or an
+    //              early-exit decision (S_LAYER, S_ARM)
+    //   prefetch : cycles of this layer's compute during which the next
+    //              layer's input was being loaded (hidden ingress)
+    //--------------------------------------------------------------------------
+    reg [31:0] pc_ing, pc_comp, pc_stall, pc_pf;
+    wire layer_last_cycle = (state == S_DRAIN) && (drain_cnt == PIPE_DRAIN-1);
+    wire in_compute = (state == S_COMPUTE) || (state == S_DRAIN);
+    always @(posedge clk or negedge rst_n) begin
+        if(!rst_n) begin
+            pc_ing <= 32'd0; pc_comp <= 32'd0; pc_stall <= 32'd0; pc_pf <= 32'd0;
+            perf_valid <= 1'b0;
+            perf_layer <= {LAYER_CNT_WIDTH{1'b0}};
+            perf_ingress_cycles <= 32'd0;
+            perf_compute_cycles <= 32'd0;
+            perf_stall_cycles <= 32'd0;
+            perf_prefetch_cycles <= 32'd0;
+        end else begin
+            perf_valid <= 1'b0;
+            if(layer_last_cycle) begin
+                perf_valid <= 1'b1;
+                perf_layer <= s5_layer_idx;
+                perf_ingress_cycles <= pc_ing;
+                perf_compute_cycles <= pc_comp + 1'b1;
+                perf_stall_cycles <= pc_stall;
+                perf_prefetch_cycles <= pc_pf + (s1_ingress_busy ? 1'b1 : 1'b0);
+                pc_ing <= 32'd0; pc_comp <= 32'd0; pc_stall <= 32'd0; pc_pf <= 32'd0;
+            end else begin
+                if(state == S_INGRESS) pc_ing <= pc_ing + 1'b1;
+                if(in_compute) pc_comp <= pc_comp + 1'b1;
+                if((state == S_LAYER && s5_busy) || state == S_ARM) pc_stall <= pc_stall + 1'b1;
+                if(in_compute && s1_ingress_busy) pc_pf <= pc_pf + 1'b1;
+            end
+        end
+    end
 
     //--------------------------------------------------------------------------
     // D13: inverted-dropout rescale. A layer whose input was masked (keep

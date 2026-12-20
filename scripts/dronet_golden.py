@@ -219,7 +219,7 @@ def build_dronet(H, W, pc, pf, rng, strip_rows=0, fc_out=2):
         while r < h1:
             n = min(strip_rows, h1 - r)
             top = r * 2 - 2                   # first input row needed
-            bot = (r + n - 1) * 2 + 4         # last input row needed
+            bot = (r + n - 1) * 2 + 2         # last input row needed
             in0, in1 = max(0, top), min(H - 1, bot)
             L = dict(base)
             L.update(H_in=in1 - in0 + 1, H_out=n, pad_t=in0 - top, pad_b=bot - in1,
@@ -373,14 +373,17 @@ class Golden:
         if L["relu_in"]:
             x = np.maximum(x, 0)
         acc = conv(x, self.W[ci], L)
-        if li not in self.shift_set:
-            # choose the shift once so that activations use the INT8 range
+        if ci not in self.shift_set:
+            # choose the shift once per conv (all row strips of a conv share it)
+            # so that activations use the INT8 range
             peak = np.abs(acc * self.scale[ci][:, None, None]).max(initial=1)
             sh = max(0, int(np.ceil(np.log2(max(peak, 1) / 90.0))))
             if masked_input:
                 sh += self.n_lfsr
-            L["shift"] = min(sh, 31)
-            self.shift_set[li] = True
+            self.shift_set[ci] = min(sh, 31)
+            for H in self.hw:
+                if H["conv"] == ci:
+                    H["shift"] = self.shift_set[ci]
         sh = L["shift"]
         if masked_input:
             sh = max(0, sh - self.n_lfsr)

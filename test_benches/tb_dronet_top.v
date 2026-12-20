@@ -21,6 +21,9 @@
 // Optional plusargs: +umps +utag +early_exit select the UAMH modes (the
 // expected results do not change: UMPS and U-Tagging are lossless, early
 // exit is checked against the statistics after samples_executed samples).
+// +wstream: the host writes each layer's weights after start_inference,
+// while earlier layers compute, and sets that layer's weights-ready flag.
+// +perf: print the per-layer cycle counters (totals are always printed).
 //==============================================================================
 `include "bcnn_pkg.vh"
 `include "tb_cfg.vh"
@@ -65,6 +68,11 @@ module tb_dronet_top;
     reg load_seed;
     reg [`LFSR_WIDTH-1:0] seed_in;
     reg umps_en, utag_en, early_exit_en;
+    reg wready_set, wready_clear;
+    reg [LW-1:0] wready_layer;
+    wire perf_valid;
+    wire [LW-1:0] perf_layer;
+    wire [31:0] perf_ingress_cycles, perf_compute_cycles, perf_stall_cycles, perf_prefetch_cycles;
 
     wire busy, inference_done, dram_data_ready, sampler_ready, reduction_done;
     wire [(PF*DW)-1:0] mean_prediction, layer_features_out, ic_spill_data;
@@ -93,6 +101,10 @@ module tb_dronet_top;
         .weight_wr_data(weight_wr_data),
         .qparam_wr_en(qparam_wr_en), .qparam_wr_addr(qparam_wr_addr), .qparam_wr_scale(qparam_wr_scale),
         .qparam_wr_bias(qparam_wr_bias),
+        .wready_set(wready_set), .wready_layer(wready_layer), .wready_clear(wready_clear),
+        .perf_valid(perf_valid), .perf_layer(perf_layer), .perf_ingress_cycles(perf_ingress_cycles),
+        .perf_compute_cycles(perf_compute_cycles), .perf_stall_cycles(perf_stall_cycles),
+        .perf_prefetch_cycles(perf_prefetch_cycles),
         .dram_data_valid(dram_data_valid), .dram_data_ready(dram_data_ready), .dram_data_in(dram_data_in),
         .load_seed(load_seed), .seed_in(seed_in), .sampler_ready(sampler_ready),
         .umps_en(umps_en), .umps_thresh(8'sd16),
@@ -125,6 +137,8 @@ module tb_dronet_top;
 
     integer error_count, in_ptr, out_ptr, i, k, f, cyc, layers_run;
     integer exp_s;
+    integer wstream, w_during_compute, li, lj, wb, wrows, loaded;
+    integer t_ing, t_comp, t_stall, t_pf;
     reg [(PF*DW)-1:0] exp_mean;
     reg [(PF*VW)-1:0] exp_var;
 
@@ -182,7 +196,51 @@ module tb_dronet_top;
             out_ptr = out_ptr + 1;
         end
         if(rst_n && layer_done) layers_run = layers_run + 1;
+        if(rst_n && weight_wr_en && (dut.state == 3'd4)) w_during_compute = w_during_compute + 1;
+        if(rst_n && perf_valid) begin
+            t_ing = t_ing + perf_ingress_cycles;
+            t_comp = t_comp + perf_compute_cycles;
+            t_stall = t_stall + perf_stall_cycles;
+            t_pf = t_pf + perf_prefetch_cycles;
+            if($test$plusargs("perf"))
+                $display("[PERF] sample %0d layer %0d: ingress %0d compute %0d stall %0d prefetch(hidden) %0d",
+                         current_sample, perf_layer, perf_ingress_cycles, perf_compute_cycles,
+                         perf_stall_cycles, perf_prefetch_cycles);
+        end
     end
+
+    // Weight rows of layer l: KH x KW x C_tiles x F_tiles rows of PF words from W_BASE
+    function integer layer_wbase(input integer l);
+        layer_wbase = desc_mem[l][`DESC_W_BASE +: `DESC_ADDR_W];
+    endfunction
+    function integer layer_wrows(input integer l);
+        layer_wrows = desc_mem[l][`DESC_KH +: `DESC_K_W] * desc_mem[l][`DESC_KW +: `DESC_K_W] *
+                      desc_mem[l][`DESC_C_TILES +: `DESC_TILE_W] * desc_mem[l][`DESC_F_TILES +: `DESC_TILE_W];
+    endfunction
+
+    // Write the weights of layer l unless an earlier layer (same W_BASE) already did,
+    // then set the layer's weights-ready flag
+    task load_layer_weights(input integer l);
+        integer r, b, seen;
+        begin
+            seen = 0;
+            for(lj=1; lj<l; lj=lj+1) if(layer_wbase(lj) == layer_wbase(l)) seen = 1;
+            if(!seen) begin
+                wb = layer_wbase(l);
+                wrows = layer_wrows(l);
+                for(r=0; r<wrows; r=r+1) begin
+                    for(b=0; b<PF; b=b+1) begin
+                        @(negedge clk);
+                        weight_wr_en = 1; weight_wr_addr = wb + r; weight_wr_bank = b;
+                        weight_wr_data = w_mem[(wb + r)*PF + b];
+                    end
+                end
+                @(negedge clk); weight_wr_en = 0;
+            end
+            @(negedge clk); wready_set = 1; wready_layer = l;
+            @(negedge clk); wready_set = 0;
+        end
+    endtask
 
     initial begin
         #(2000000000.0);
@@ -202,6 +260,9 @@ module tb_dronet_top;
         weight_wr_en = 0; weight_wr_bank = 0; weight_wr_addr = 0; weight_wr_data = 0;
         qparam_wr_en = 0; qparam_wr_addr = 0; qparam_wr_scale = 0; qparam_wr_bias = 0;
         dram_data_valid = 0; dram_data_in = 0; load_seed = 0; seed_in = `TB_SEED;
+        wready_set = 0; wready_clear = 0; wready_layer = 0;
+        wstream = $test$plusargs("wstream");
+        w_during_compute = 0; t_ing = 0; t_comp = 0; t_stall = 0; t_pf = 0;
         umps_en = $test$plusargs("umps");
         utag_en = $test$plusargs("utag");
         early_exit_en = $test$plusargs("early_exit");
@@ -216,7 +277,7 @@ module tb_dronet_top;
         $readmemh(`TB_F_RESULT, res_mem);
 
         $display("===== DRONET SYSTEM TEST: %s =====", `TB_NAME);
-        $display("  modes: umps=%0d utag=%0d early_exit=%0d", umps_en, utag_en, early_exit_en);
+        $display("  modes: umps=%0d utag=%0d early_exit=%0d wstream=%0d", umps_en, utag_en, early_exit_en, wstream);
         #20 rst_n = 1;
 
         // 1. Host loads descriptors, weights and per-filter parameters
@@ -225,11 +286,19 @@ module tb_dronet_top;
             desc_wr_en = 1; desc_wr_addr = i; desc_wr_data = desc_mem[i];
         end
         @(negedge clk); desc_wr_en = 0;
-        for(i=0; i<`TB_N_WWORDS*PF; i=i+1) begin
-            @(negedge clk);
-            weight_wr_en = 1; weight_wr_addr = i / PF; weight_wr_bank = i % PF; weight_wr_data = w_mem[i];
+        @(negedge clk); wready_clear = 1;
+        @(negedge clk); wready_clear = 0;
+        if(!wstream) begin
+            for(i=0; i<`TB_N_WWORDS*PF; i=i+1) begin
+                @(negedge clk);
+                weight_wr_en = 1; weight_wr_addr = i / PF; weight_wr_bank = i % PF; weight_wr_data = w_mem[i];
+            end
+            @(negedge clk); weight_wr_en = 0;
+            for(i=1; i<=`TB_N; i=i+1) begin
+                @(negedge clk); wready_set = 1; wready_layer = i;
+            end
+            @(negedge clk); wready_set = 0;
         end
-        @(negedge clk); weight_wr_en = 0;
         for(i=0; i<`TB_N_QP; i=i+1) begin
             @(negedge clk);
             qparam_wr_en = 1; qparam_wr_addr = i; {qparam_wr_scale, qparam_wr_bias} = qp_mem[i];
@@ -244,10 +313,19 @@ module tb_dronet_top;
         @(negedge clk); start_inference = 1;
         @(negedge clk); start_inference = 0;
         cyc = 0;
-        while(busy) begin
-            @(negedge clk);
-            cyc = cyc + 1;
-        end
+        fork
+            begin
+                // +wstream: weights of layer l are written while layers < l compute
+                if(wstream) for(li=1; li<=`TB_N; li=li+1) load_layer_weights(li);
+            end
+            begin
+                @(negedge clk);
+                while(busy) begin
+                    @(negedge clk);
+                    cyc = cyc + 1;
+                end
+            end
+        join
         // the reducer's divider finishes after the last layer
         k = 0;
         while(!reduction_done && k < 200) begin
@@ -262,6 +340,15 @@ module tb_dronet_top;
         if(umps_en || utag_en)
             $display("[INFO] IC: %0d lines in %0d bytes, spilled %0d, high_u_cached %0d, low_u_bypassed %0d",
                      ic_lines_cached, ic_bytes_used, spill_wr, high_u_cached_count, low_u_bypassed_count);
+        $display("[INFO] cycle totals: ingress %0d, compute %0d, stall %0d, hidden ingress (prefetch) %0d",
+                 t_ing, t_comp, t_stall, t_pf);
+        if(wstream) begin
+            $display("[INFO] %0d weight words written while a layer was computing", w_during_compute);
+            if(w_during_compute == 0) begin
+                $display("[ERROR] +wstream: no weight write overlapped a computing layer");
+                error_count = error_count + 1;
+            end
+        end
         if(in_ptr != `TB_N_IN) begin
             $display("[ERROR] DRAM input beats consumed %0d, expected %0d", in_ptr, `TB_N_IN);
             error_count = error_count + 1;

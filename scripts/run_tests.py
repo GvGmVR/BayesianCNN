@@ -69,6 +69,7 @@ def tests():
         "convnet_uamh": system("dronet_convnet", ["--preset", "convnet"],
                                ["+umps", "+utag", "+early_exit"]),
         "mini": system("dronet_mini", ["--preset", "mini"]),
+        "mini_strips": system("dronet_mini_strips", ["--preset", "mini", "--strip-rows", "4"], ["+wstream", "+perf"]),
     }
 
 
