@@ -1,0 +1,1112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BCNN-UAMH Accelerator Guide v2.0 (DroNet RTL)</title>
+<style>
+:root{
+  --bg:#f7f8fa; --panel:#ffffff; --ink:#1c2230; --muted:#5d6779; --line:#dde2ea; --soft:#eef1f6;
+  --mem:#1f6fe0; --mem-bg:#e8f0fd; --cmp:#d98a00; --cmp-bg:#fdf5e2; --ctl:#8a3ffc; --ctl-bg:#f3ebff;
+  --ok:#1a8a4a; --ok-bg:#e5f5ec; --warn:#c77700; --warn-bg:#fff3dc; --bad:#c62f3a; --bad-bg:#fde8ea;
+  --cache:#138a6b; --cache-bg:#e2f6ef; --accent:#1f6fe0;
+  --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#11141a; --panel:#191d26; --ink:#e6e9ef; --muted:#9aa3b2; --line:#2c3240; --soft:#222837;
+    --mem-bg:#16253d; --cmp-bg:#2e2512; --ctl-bg:#251a3a; --ok-bg:#132a1e; --warn-bg:#2e2410; --bad-bg:#331a1e; --cache-bg:#12291f;
+    --mem:#5b9bff; --cmp:#f0a92a; --ctl:#b18cff; --ok:#45c27a; --warn:#f0a92a; --bad:#ff6b76; --cache:#3fcf9f; --accent:#5b9bff; }
+  img.fig{ background:#fff; }
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+nav.top{position:sticky;top:0;z-index:50;background:var(--panel);border-bottom:1px solid var(--line);display:flex;gap:4px;align-items:center;padding:8px 16px;overflow-x:auto}
+nav.top .brand{font-weight:700;margin-right:12px;white-space:nowrap}
+nav.top a{color:var(--muted);text-decoration:none;padding:6px 10px;border-radius:6px;white-space:nowrap;font-size:14px}
+nav.top a:hover,nav.top a.active{background:var(--soft);color:var(--ink)}
+main{max-width:1180px;margin:0 auto;padding:24px 20px 80px}
+section{margin:0 0 56px;scroll-margin-top:64px}
+h1{font-size:32px;line-height:1.2;margin:8px 0 8px}
+h2{font-size:26px;margin:0 0 6px;padding-top:8px}
+h3{font-size:19px;margin:22px 0 8px}
+h4{font-size:16px;margin:14px 0 6px}
+p{margin:0 0 10px}
+.lead{font-size:18px;color:var(--muted);max-width:860px}
+.sub{color:var(--muted);font-size:15px;margin-bottom:18px;max-width:860px}
+.plain{color:var(--muted)}
+.plain::before{content:"In plain terms: ";font-weight:600;color:var(--accent)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px}
+.grid{display:grid;gap:14px}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media (max-width:860px){.g2,.g3,.g4{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+.card .big{font-size:28px;font-weight:700;line-height:1.1;margin-bottom:4px}
+.card .k{font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:600}
+.tag{display:inline-block;font-size:12px;font-weight:600;padding:2px 8px;border-radius:99px;white-space:nowrap}
+.t-ok{background:var(--ok-bg);color:var(--ok)} .t-warn{background:var(--warn-bg);color:var(--warn)} .t-bad{background:var(--bad-bg);color:var(--bad)}
+.t-mem{background:var(--mem-bg);color:var(--mem)} .t-ctl{background:var(--ctl-bg);color:var(--ctl)} .t-cmp{background:var(--cmp-bg);color:var(--cmp)} .t-cache{background:var(--cache-bg);color:var(--cache)}
+button,select,input[type=number]{font:inherit;font-size:14px;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer}
+input[type=number]{width:70px;cursor:text}
+button:hover{border-color:var(--accent)}
+button.on,.seg button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+button:disabled{opacity:.45;cursor:not-allowed}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.seg button{border:none;border-radius:0;border-right:1px solid var(--line)}
+.seg button:last-child{border-right:none}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.ctrl .seg{align-self:flex-start}
+.ctrl{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted);font-weight:600}
+input[type=range]{width:180px;accent-color:var(--accent)}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 14px}
+.tabs button{padding:8px 14px;font-weight:600}
+code,.mono{font-family:var(--mono);font-size:13px}
+code{background:var(--soft);padding:1px 5px;border-radius:4px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.callout{border-left:4px solid var(--accent);background:var(--soft);padding:12px 14px;border-radius:0 8px 8px 0;margin:12px 0}
+.callout.warn{border-color:var(--warn);background:var(--warn-bg)}
+.callout.bad{border-color:var(--bad);background:var(--bad-bg)}
+.callout.ok{border-color:var(--ok);background:var(--ok-bg)}
+svg text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.diagram svg{width:100%;height:auto;display:block}
+.blk{cursor:pointer}
+.blk rect{transition:stroke-width .15s, opacity .2s}
+.blk:hover rect{stroke-width:3}
+.dim{opacity:.25}
+.flow{stroke-dasharray:8 6;animation:dash 1s linear infinite}
+@keyframes dash{to{stroke-dashoffset:-14}}
+.flag{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;background:var(--soft);font-size:14px;margin-bottom:6px}
+.flag b{font-family:var(--mono);font-size:13px}
+.led{width:12px;height:12px;border-radius:50%;background:var(--line);display:inline-block;flex:none}
+.led.on{background:var(--ok);box-shadow:0 0 6px var(--ok)}
+.fsm{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.fsm .st{padding:6px 10px;border-radius:8px;border:2px solid var(--line);font-family:var(--mono);font-size:13px;background:var(--panel)}
+.fsm .st.cur{border-color:var(--ctl);background:var(--ctl-bg);color:var(--ctl);font-weight:700}
+.fsm .arr{color:var(--muted)}
+.tl{display:grid;gap:3px;font-size:12px}
+.tl .c{height:28px;border-radius:5px;display:flex;align-items:center;justify-content:center;cursor:pointer;font-weight:600;border:2px solid transparent}
+.tl .c.sel{border-color:var(--ink)}
+.c-dram{background:var(--mem-bg);color:var(--mem)} .c-replay{background:var(--cache-bg);color:var(--cache)} .c-skip{background:var(--soft);color:var(--muted)} .c-exit{background:repeating-linear-gradient(45deg,var(--soft),var(--soft) 4px,transparent 4px,transparent 8px);color:var(--muted)}
+.bits{display:flex;flex-wrap:wrap;gap:2px;font-family:var(--mono);font-size:11px}
+.bits span{width:16px;height:18px;display:flex;align-items:center;justify-content:center;border-radius:3px;background:var(--soft)}
+.bits span.one{background:var(--ok-bg);color:var(--ok);font-weight:700}
+.bits span.zero{background:var(--bad-bg);color:var(--bad)}
+.cell{display:inline-flex;align-items:center;justify-content:center;min-width:38px;height:30px;border-radius:6px;font-family:var(--mono);font-size:13px;background:var(--soft);margin:2px}
+.cmpgrid{display:grid;grid-template-columns:44px 1fr 1fr 110px;gap:0;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel)}
+.cmpgrid > div{padding:10px 12px;border-bottom:1px solid var(--line);font-size:14px}
+.cmpgrid .hd{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);font-weight:700;background:var(--soft)}
+.cmpgrid .rowclick{cursor:pointer}
+.cmpgrid .area{font-weight:700;display:block;margin-bottom:2px}
+.cmpgrid .more{grid-column:1/-1;background:var(--soft);font-size:14px;display:none}
+.cmpgrid .more.open{display:block}
+@media (max-width:860px){.cmpgrid{grid-template-columns:1fr}.cmpgrid .hd{display:none}}
+.lim{border-left:4px solid var(--line)}
+.lim.High{border-left-color:var(--bad)} .lim.Medium{border-left-color:var(--warn)} .lim.Low{border-left-color:var(--ok)}
+.barrow{display:grid;grid-template-columns:150px 1fr 90px;gap:10px;align-items:center;margin:8px 0;font-size:14px}
+.bar{height:22px;border-radius:5px;background:var(--soft);position:relative;overflow:hidden}
+.bar > i{position:absolute;left:0;top:0;bottom:0;border-radius:5px}
+details.fig summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14px;margin-top:10px}
+img.fig{width:100%;border:1px solid var(--line);border-radius:8px;margin-top:10px}
+.small{font-size:13px;color:var(--muted)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:14px}
+.kv dt{color:var(--muted)} .kv dd{margin:0;font-family:var(--mono)}
+.stepper{display:flex;gap:6px;align-items:center}
+.pill{display:inline-block;padding:2px 8px;border-radius:6px;background:var(--soft);font-family:var(--mono);font-size:13px}
+.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:13px;color:var(--muted);margin-top:8px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend i{width:14px;height:14px;border-radius:3px;display:inline-block}
+.gloss dt{font-weight:700;margin-top:10px}
+.gloss dd{margin:2px 0 0 0;color:var(--muted)}
+.hidden{display:none!important}
+footer{color:var(--muted);font-size:13px;text-align:center;padding:30px 0}
+
+.c-reuse{background:var(--ok-bg);color:var(--ok)}
+tr.selrow td{background:var(--soft)}
+.subtabs{margin-top:16px;border-top:1px solid var(--line);padding-top:12px}
+.subtabs button{font-size:13px;padding:6px 12px}
+ol.small li{margin-bottom:4px}
+</style>
+</head>
+<body>
+<nav class="top" id="nav">
+  <span class="brand">BCNN-UAMH Guide <span class="tag t-mem">v2.0</span></span>
+  <a href="#overview">Overview</a>
+  <a href="#flow">How a run works</a>
+  <a href="#explorer">Stage explorer</a>
+  <a href="#dronet">DroNet layer map</a>
+  <a href="#mc">MC sampling</a>
+  <a href="#changes">What changed</a>
+  <a href="#compare">Paper vs ours</a>
+  <a href="#results">Results</a>
+  <a href="#limits">Limitations</a>
+  <a href="#glossary">Glossary</a>
+</nav>
+<main>
+
+<!-- ===================== OVERVIEW ===================== -->
+<section id="overview">
+  <div class="callout" style="font-size:14px;margin-top:0"><b>Version 2.0</b>, 20 Dec 2026. Covers branch <code>dronet-rtl</code> in <code>D:\College\FYP\BCNN-UAMH</code> (7 local commits on top of <code>base-UAMH</code>, not pushed). Version 1.0 described the older code, which only ran tiny 1×1 networks.</div>
+  <h1>BCNN-UAMH accelerator v2: running a real network, PULP-DroNet</h1>
+  <p class="lead">The accelerator now runs a whole PULP-DroNet network by itself, layer by layer, from a table the host loads once. That network has a strided 5×5 first layer with pooling, three residual blocks, dropout and a two-output head. All 20 layers and the final mean and variance match a Python golden model bit for bit.</p>
+  <div class="grid g4" style="margin:18px 0">
+    <div class="card"><div class="k">Full 200×200 run</div><div class="big" style="color:var(--ok)">Bit-exact</div><p class="small">9,640 output beats plus mean and variance, all equal to <code>scripts/dronet_golden.py</code>.</p></div>
+    <div class="card"><div class="k">Latency (simulated)</div><div class="big" style="color:var(--accent)">2.9 ms</div><p class="small">646,245 clock cycles at 220 MHz for S = 4 samples. About 9 minutes in Icarus.</p></div>
+    <div class="card"><div class="k">Deviations fixed</div><div class="big" style="color:var(--ok)">11 + 3</div><p class="small">D1, D2, D4, D6, D7, D8, D13, D14, L1, L5, L7, plus per-filter scale/bias, the layer table and per-tile masks.</p></div>
+    <div class="card"><div class="k">Still unproven</div><div class="big" style="color:var(--bad)">No FPGA</div><p class="small">Nothing synthesized yet. The host still moves every layer's output through DRAM until the AXI step.</p></div>
+  </div>
+
+  <h3>Four ideas you need first</h3>
+  <div class="grid g2">
+    <div class="panel">
+      <p><b>1. One engine, many layers.</b> The chip has one convolution engine that is reused for every layer in turn. <span class="plain">Like one chef cooking each course of a meal one after another on the same stove.</span></p>
+      <p><b>2. The engine is narrower than the network.</b> It handles PC input channels and PF output filters per clock (16 and 16 in our tests). Real layers have up to 128 filters. <span class="plain">So big layers are cut into slices that fit the engine, and the slices are run one after another.</span></p>
+      <p><b>3. A table tells the engine what to do.</b> Each layer is one 160-bit entry in the layer descriptor table: sizes, kernel, stride, padding, tile counts, where the weights are, and flags. <span class="plain">The host writes a recipe card per layer once. The controller reads the next card by itself.</span></p>
+      <p><b>4. Bayesian means "ask several times".</b> Monte Carlo (MC) dropout runs the network S times with random filters switched off. The spread of the answers is the uncertainty. <span class="plain">Only the last part of the network is random, so only that part is re-run.</span></p>
+    </div>
+    <div class="panel">
+      <h4 style="margin-top:0">The network we run: PULP-DroNet</h4>
+      <p class="small">A small residual CNN for drone navigation. A 200×200 grey image goes in. Two numbers come out: a steering angle and a collision probability, each with a variance.</p>
+      <svg id="ovNet" viewBox="0 0 520 200" style="width:100%"></svg>
+      <p class="small">Click any box to jump to that layer in the DroNet layer map.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ===================== FLOW ===================== -->
+<section id="flow">
+  <h2>How a run works, end to end</h2>
+  <p class="sub">Press Play or step through. Each step lights up where the work happens. This is the same flow as in the DroNet RTL fix report.</p>
+  <div class="panel">
+    <div class="row" style="margin-bottom:10px"><button id="flPrev">◀ Back</button><button id="flNext">Next step ▶</button><button id="flPlay">▶ Play</button><span class="pill" id="flPos"></span></div>
+    <div class="grid" style="grid-template-columns:minmax(0,1.6fr) minmax(260px,1fr)">
+      <div class="diagram"><svg id="flSvg" viewBox="0 0 640 330"></svg></div>
+      <div><h4 id="flTitle" style="margin-top:0"></h4><div id="flText"></div></div>
+    </div>
+  </div>
+</section>
+
+<!-- ===================== STAGE EXPLORER ===================== -->
+<section id="explorer">
+  <h2>Stage explorer</h2>
+  <p class="sub">Pick any DroNet layer and MC sample. The diagram shows which paths that layer uses, read straight from its descriptor flags. Then open a stage below for the concept, the detailed mechanism and a hands-on demo.</p>
+  <div class="panel">
+    <div class="row" style="margin-bottom:12px;justify-content:space-between">
+      <div class="row">
+        <label class="ctrl">Layer <select id="exL"></select></label>
+        <label class="ctrl">Sample s (S = 4) <select id="exS"></select></label>
+      </div>
+      <div class="row"><button id="exPrev">◀ Prev</button><button id="exNext">Next ▶</button><button id="exPlay">▶ Auto-play</button></div>
+    </div>
+    <div class="grid" style="grid-template-columns:minmax(0,2.2fr) minmax(260px,1fr)">
+      <div class="diagram"><svg id="topsvg" viewBox="0 0 900 500"></svg>
+        <div class="legend"><span><i style="background:var(--mem)"></i>Memory</span><span><i style="background:var(--cmp)"></i>Compute</span><span><i style="background:var(--ctl)"></i>Control</span><span><i style="background:var(--cache)"></i>On-chip reuse (SC, IC)</span><span>Moving dashes = active path</span></div>
+      </div>
+      <div>
+        <h4 style="margin-top:0" id="exHead"></h4>
+        <div id="exDesc" class="small" style="margin-bottom:8px"></div>
+        <div id="flags"></div>
+        <div id="scNote" class="callout" style="font-size:14px"></div>
+      </div>
+    </div>
+    <h4>Controller FSM for this layer</h4>
+    <p class="small">An FSM (finite state machine) steps through fixed states. <span class="plain">It is the conductor: it decides when each stage starts and what it must wait for.</span></p>
+    <div class="row" style="margin-bottom:8px"><div class="fsm" id="fsm"></div></div>
+    <div class="row"><button id="fsmPrev">◀ Step</button><button id="fsmNext">Step ▶</button><span class="small" id="fsmTxt" style="flex:1;min-width:260px"></span></div>
+  </div>
+
+  <h3 id="stagesHead">Inside each stage</h3>
+  <div class="tabs" id="stageTabs"></div>
+  <div id="stagePanels"></div>
+</section>
+
+<!-- ===================== DRONET MAP ===================== -->
+<section id="dronet">
+  <h2>DroNet layer map</h2>
+  <p class="sub">All 20 descriptor entries of the full 200×200 run (PC = PF = 16, N = 20, B = 1, S = 4). Layers 1 to 10 are the ten row strips of the first convolution. Click a row to load it into the stage explorer. The bars show where the clock cycles went in sample 1.</p>
+  <div class="panel" style="overflow-x:auto">
+    <table id="dnTable"></table>
+    <div class="legend"><span><i style="background:var(--cmp)"></i>Compute (+ drain)</span><span><i style="background:var(--mem)"></i>Exposed ingress (load not hidden)</span><span><i style="background:var(--ok)"></i>Next strip's load, hidden under this compute by prefetch</span></div>
+  </div>
+</section>
+
+<!-- ===================== MC ===================== -->
+<section id="mc">
+  <h2>MC sampling: what runs in each sample</h2>
+  <p class="sub">Sample 1 runs every layer. Layer 19 (= N − B) is the last fixed layer, so its output is kept in the IC cache before dropout. Samples 2 to 4 skip straight to layer 20 and replay that cache with fresh masks.</p>
+  <div class="panel">
+    <div class="row" style="margin-bottom:10px">
+      <span class="ctrl">Bayesian layers B<span class="seg" id="mcB"><button data-v="1" class="on">B = 1 (our run)</button><button data-v="2">B = 2</button><button data-v="4">B = 4</button></span></span>
+      <span class="ctrl">Samples S<span class="seg" id="mcS"><button data-v="4" class="on">4</button><button data-v="10">10</button><button data-v="20">20</button></span></span>
+    </div>
+    <div id="mcGrid" class="tl"></div>
+    <div class="legend"><span><i class="c-dram"></i>Runs, input from DRAM</span><span><i class="c-reuse"></i>Runs, input reused from the bank</span><span><i class="c-replay"></i>Runs, input replayed from IC</span><span><i class="c-skip"></i>Skipped</span></div>
+    <div class="grid g3" style="margin-top:14px" id="mcStats"></div>
+    <p class="small">B &gt; 1 is shown to explain the idea. The tested run uses B = 1, where only the FC layer is Bayesian.</p>
+  </div>
+</section>
+
+<!-- ===================== CHANGES ===================== -->
+<section id="changes">
+  <h2>What changed from v1 and why</h2>
+  <p class="sub">The codes are the ones from the v1.0 guide. Each card shows what the old RTL did, what it does now, how it was tested, and where to see it working on this page.</p>
+  <div class="row" style="margin-bottom:10px"><div class="seg" id="chFilter"><button data-v="all" class="on">All</button><button data-v="Stage 1">Stage 1</button><button data-v="Stage 2">Stage 2</button><button data-v="Stage 3">Stage 3</button><button data-v="Stage 4">Stage 4</button><button data-v="Control">Control</button></div></div>
+  <div class="grid g2" id="chGrid"></div>
+  <h3>Commits on dronet-rtl</h3>
+  <div id="commits"></div>
+  <h3>Tests</h3>
+  <p class="small">17 tests in <code>scripts/run_tests.py</code>. The default run covers 16 (about 3 minutes). The full 200×200 test runs only with <code>--all</code> or <code>full</code> (about 9 minutes). The three old system testbenches were deleted because their pins no longer exist; <code>tb_dronet_top</code> covers what they checked.</p>
+  <div class="grid g3" id="tests"></div>
+</section>
+
+<!-- ===================== COMPARE ===================== -->
+<section id="compare">
+  <h2>Base paper vs our implementation, now</h2>
+  <p class="sub">Where v2 sits against Fan et al. Click a row for the paper's approach and ours.</p>
+  <div class="row" style="margin-bottom:12px"><div class="seg" id="cmpFilter"><button data-v="all" class="on">All</button><button data-v="ok">Same as paper</button><button data-v="purpose">Different on purpose</button><button data-v="dev">Not yet like paper</button></div><span class="small" id="cmpCount"></span></div>
+  <div id="cmpBar" style="display:flex;height:14px;border-radius:7px;overflow:hidden;margin-bottom:14px"></div>
+  <div class="cmpgrid" id="cmpGrid"></div>
+</section>
+
+<!-- ===================== RESULTS ===================== -->
+<section id="results">
+  <h2>Results and how they are measured</h2>
+  <p class="sub">Every hardware result is checked bit for bit against the Python golden model. That model computes the same INT8 math, the same LFSR masks and the same read order, so any mismatch is a hardware bug.</p>
+  <div class="panel"><div class="diagram"><svg id="benchFlow" viewBox="0 0 900 200"></svg></div></div>
+
+  <div class="grid g2" style="margin-top:14px">
+    <div class="panel">
+      <h4 style="margin-top:0">Full 200×200 DroNet, S = 4, B = 1</h4>
+      <div class="grid g2">
+        <div class="card"><div class="k">Cycles</div><div class="big">646,245</div><div class="small">= 2.9 ms at 220 MHz</div></div>
+        <div class="card"><div class="k">Layer runs</div><div class="big">23</div><div class="small">20 in sample 1, then L20 once in each of samples 2 to 4</div></div>
+      </div>
+      <h4>Where the cycles go</h4>
+      <div id="cycSplit"></div>
+      <p class="small">Compute dominates. Exposed ingress (loading that could not be hidden) is about 15k cycles, and stalls total 46. The ten strips of layer 1 are 77 % of all cycles, because that layer has 200×200 pixels and a 5×5 kernel.</p>
+      <h4>Final outputs after 4 samples</h4>
+      <table><tr><th>Output</th><th>Mean (INT8)</th><th>Variance</th></tr><tr><td>Steering</td><td class="mono">15</td><td class="mono">8,996</td></tr><tr><td>Collision</td><td class="mono">24</td><td class="mono">5,467</td></tr></table>
+      <p class="small">Weights are random test weights, so these values only prove the hardware matches the model. They are not a real prediction.</p>
+    </div>
+    <div class="panel">
+      <h4 style="margin-top:0">UAMH on mini-DroNet (40×40, S = 16)</h4>
+      <p class="small">Case 3 is the paper baseline. Case 4 turns on UMPS, U-Tagging and early exit (ε = 300) with half the IC.</p>
+      <div class="seg" id="metricSeg" style="margin-bottom:10px"></div>
+      <div id="metricChart"></div>
+      <p class="small" id="metricNote"></p>
+      <div class="callout warn" style="font-size:14px">With B = 1 only the FC layer repeats per sample, so early exit saves just 1.8 % of the time (1.018×). The real UAMH gain here is the halved IC. Early exit needed a loose ε = 300 to fire on random weights. Trained weights will behave differently.</div>
+      <p class="small">v1.0's 2.13× came from a different workload (a 4×4 ResNet tile with B = 2 and S = 20, where weights were re-sent every sample). Those numbers no longer apply to this code.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ===================== LIMITATIONS ===================== -->
+<section id="limits">
+  <h2>Shortcomings and limitations, now</h2>
+  <div class="callout bad"><b>The host still moves every layer's output through DRAM and back.</b> There is no AXI master yet. Layer L's output leaves the chip on the egress port, and the host streams it back in as the next layer's input. <span class="plain">The chip cannot pass results to itself between layers yet; an outside helper has to carry them.</span> Only three things stay on chip: the shortcut (SC buffer), a reused input (REUSE flag), and the cached layer N−B (IC). Weights now stay resident too.</div>
+  <div class="grid g2" style="margin-top:14px">
+    <div class="panel">
+      <h4 style="margin-top:0">Status of the v1.0 limitations</h4>
+      <div id="limStatus"></div>
+    </div>
+    <div class="panel">
+      <h4 style="margin-top:0">Limits that remain</h4>
+      <ul id="limRemain"></ul>
+    </div>
+  </div>
+  <h3>Next steps from the plan</h3>
+  <ol>
+    <li>Run Yosys resource estimates for the ZU5EG target.</li>
+    <li>Add the AXI connection to the ARM, so layer outputs stop going through the host.</li>
+    <li>Add the UAMH frame deadline.</li>
+    <li>Run trained INT8 DroNet weights through the same golden flow.</li>
+  </ol>
+</section>
+
+<section id="glossary">
+  <h2>Glossary</h2>
+  <input id="glossQ" placeholder="Filter terms…" style="font:inherit;padding:8px 12px;border:1px solid var(--line);border-radius:8px;width:100%;max-width:360px;background:var(--panel);color:var(--ink)">
+  <dl class="gloss grid g2" id="glossList"></dl>
+</section>
+
+<footer>v2.0 · Built from the DroNet RTL fix report, <code>documentation.md</code>, <code>dronet_golden.py</code>, <code>bcnn_pkg.vh</code>, the RTL on branch <code>dronet-rtl</code> and Fan et al. Self-contained, works offline.</footer>
+</main>
+
+<script>
+"use strict";
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const el = (tag, attrs = {}, html = "") => { const e = document.createElement(tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (html) e.innerHTML = html; return e; };
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+function segInit(id, cb) { const seg = document.getElementById(id); seg.addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; $$("button", seg).forEach(x => x.classList.toggle("on", x === b)); cb(b.dataset.v); }); }
+const segVal = id => $("#" + id + " button.on").dataset.v;
+const rnd = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+const fmt = n => n.toLocaleString("en-US");
+const PF = 16, PC = 16, N_LFSR = 1;
+
+/* ---------------- DroNet descriptor data (dronet_golden.py, full preset) ---------------- */
+const LAYERS = [];
+for (let i = 0; i < 10; i++) {
+  const Hin = i === 0 ? 21 : i === 9 ? 22 : 23;
+  LAYERS.push({ id: i + 1, name: `conv1 strip ${i}`, grp: "conv1", Hin, Win: 200, C: 1, Hout: 10, Wout: 100, F: 32, K: 5, s: 2, pad: [i === 0 ? 2 : 0, i === 9 ? 1 : 0, 2, 2], pool: "max", relu_in: 0, relu_out: 0, sc_write: 0, sc_add: 0, reuse: 0, egress: 1, prefetch: i === 0 ? 0 : 1, shift: 9, cyc: { ing: i === 0 ? 4202 : 1, comp: 50013, hid: i === 0 || i === 9 ? (i === 0 ? 4600 : 0) : (i === 8 ? 4400 : 4600) } });
+}
+const L = (id, name, grp, Hin, C, Hout, F, K, s, p, fl, shift, ing, comp) => LAYERS.push(Object.assign({ id, name, grp, Hin, Win: Hin, C, Hout, Wout: Hout, F, K, s, pad: [p, p, p, p], pool: "none", relu_in: 0, relu_out: 0, sc_write: 0, sc_add: 0, reuse: 0, egress: 1, prefetch: 0, shift, cyc: { ing, comp, hid: 0 } }, fl));
+L(11, "block1 shortcut 1×1/2", "block1", 50, 32, 25, 32, 1, 2, 0, { sc_write: 1, egress: 0 }, 6, 5002, 2513);
+L(12, "block1 conv 3×3/2", "block1", 50, 32, 25, 32, 3, 2, 1, { relu_in: 1, relu_out: 1, reuse: 1 }, 6, 0, 22513);
+L(13, "block1 conv 3×3/1 + add", "block1", 25, 32, 25, 32, 3, 1, 1, { sc_add: 1 }, 5, 1252, 22513);
+L(14, "block2 shortcut 1×1/2", "block2", 25, 32, 13, 64, 1, 2, 0, { sc_write: 1, egress: 0 }, 7, 1252, 1365);
+L(15, "block2 conv 3×3/2", "block2", 25, 32, 13, 64, 3, 2, 1, { relu_in: 1, relu_out: 1, reuse: 1 }, 6, 0, 12181);
+L(16, "block2 conv 3×3/1 + add", "block2", 13, 64, 13, 64, 3, 1, 1, { sc_add: 1 }, 7, 678, 24349);
+L(17, "block3 shortcut 1×1/2", "block3", 13, 64, 7, 128, 1, 2, 0, { sc_write: 1, egress: 0 }, 6, 678, 1581);
+L(18, "block3 conv 3×3/2", "block3", 13, 64, 7, 128, 3, 2, 1, { relu_in: 1, relu_out: 1, reuse: 1 }, 6, 0, 14125);
+L(19, "block3 conv 3×3/1 + add (N−B)", "block3", 7, 128, 7, 128, 3, 1, 1, { sc_add: 1 }, 6, 394, 28237);
+L(20, "FC head (7×7 conv)", "fc", 7, 128, 1, 2, 7, 1, 0, { relu_in: 1 }, 5, 394, 405);
+LAYERS.forEach(l => { l.ct = Math.ceil(l.C / PC); l.ft = Math.ceil(l.F / PF); l.poolH = l.pool === "none" ? l.Hout : l.Hout / 2; l.poolW = l.pool === "none" ? l.Wout : l.Wout / 2; });
+const NL = 20, BB = 1, SS = 4, DET = NL - BB;
+// weight bases (golden layout: consecutive per conv; strips share conv1 weights)
+(function () { let wb = 0; const convBase = {}; LAYERS.forEach(l => { const key = l.grp === "conv1" ? "conv1" : l.id; if (convBase[key] === undefined) { convBase[key] = wb; wb += l.ft * l.K * l.K * l.ct; } l.w_base = convBase[key]; }); let bb = 0; const bBase = {}; LAYERS.forEach(l => { const key = l.grp === "conv1" ? "conv1" : l.id; if (bBase[key] === undefined) { bBase[key] = bb; bb += l.ft * PF; } l.b_base = bBase[key]; }); })();
+
+/* ---------------- Overview network picture ---------------- */
+function drawOvNet() {
+  const blocks = [["Input", ["200×200×1", "grey image"], "--muted", 0], ["conv1", ["5×5 /2 + pool", "10 strips", "→ 50×50×32"], "--mem", 1], ["Block 1", ["residual", "→ 25×25×32"], "--cmp", 11], ["Block 2", ["residual", "→ 13×13×64"], "--cmp", 14], ["Block 3", ["residual", "→ 7×7×128", "(L19 = N−B)"], "--cmp", 17], ["Dropout", ["on L19", "output"], "--ctl", 19], ["FC", ["7×7 conv", "→ steering,", "collision"], "--cache", 20]];
+  let h = `<defs><marker id="ovA" markerWidth="7" markerHeight="7" refX="5" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 z" fill="${css("--muted")}"/></marker></defs>`; const w = 66, gap = 8;
+  blocks.forEach((b, i) => { const x = 2 + i * (w + gap), y = 30; h += `<g style="cursor:${b[3] ? "pointer" : "default"}" data-l="${b[3]}"><rect x="${x}" y="${y}" width="${w}" height="96" rx="8" fill="${css(b[2])}" fill-opacity=".14" stroke="${css(b[2])}" stroke-width="2"/><text x="${x + w / 2}" y="${y + 22}" text-anchor="middle" font-size="12" font-weight="700" fill="${css("--ink")}">${b[0]}</text>${b[1].map((t, k) => `<text x="${x + w / 2}" y="${y + 42 + k * 15}" text-anchor="middle" font-size="9.5" fill="${css("--muted")}">${t}</text>`).join("")}</g>`; if (i) h += `<line x1="${x - gap}" y1="78" x2="${x - 1}" y2="78" stroke="${css("--muted")}" stroke-width="1.5" marker-end="url(#ovA)"/>`; });
+  h += `<text x="2" y="160" font-size="10.5" fill="${css("--muted")}">Each residual block: a 1×1 stride-2 shortcut (into the SC buffer), a 3×3 stride-2 conv</text><text x="2" y="175" font-size="10.5" fill="${css("--muted")}">that reuses the same input, and a 3×3 stride-1 conv that adds the shortcut back.</text>`;
+  $("#ovNet").innerHTML = h;
+  $$("#ovNet g[data-l]").forEach(g => g.addEventListener("click", () => { const l = +g.dataset.l; if (l) { selectLayer(l, 1); $("#dronet").scrollIntoView({ behavior: "smooth" }); } }));
+}
+/* ---------------- End-to-end flow ---------------- */
+const FLOW = [
+  ["Before the run: the host loads three tables once", "The <b>layer descriptor table</b> gets one 160-bit entry per layer. The <b>weight memory</b> gets every layer's weights. The <b>scale and bias memory</b> gets one scale and one bias per filter (folded batch norm). <span class='plain'>Everything the chip needs to know is written up front, so it can then run on its own.</span>", ["host", "desc", "wmem", "qmem"], ["a_desc", "a_w", "a_q"]],
+  ["The controller reads the next layer's entry", "In state S_LAYER the controller copies entry <i>layer</i> from the table into its working register. <span class='plain'>The host no longer has to change settings at the right moment; the chip reads its own recipe card.</span>", ["desc", "ctl"], ["a_dc"]],
+  ["The input arrives in one of two banks", "Input pixels stream from DRAM into the free Ping/Pong bank. If the layer is marked <b>reuse</b>, loading is skipped and the same bank is read again (the shortcut and branch of a residual block share one input). If it is marked <b>prefetch</b>, its input was already loaded while the previous layer computed.", ["host", "s1"], ["a_in"]],
+  ["The address generator walks the convolution", "Loop order: filter tiles → output rows → output columns → kernel rows → kernel columns → channel tiles. Taps that fall in the padding still take a cycle but are fed in as zero. Each read also makes the matching weight address, so data and weights reach the multipliers together.", ["s1", "wmem", "s3"], ["a_13", "a_wr", "a_wd"]],
+  ["The processing engine computes", "PC multipliers per filter, a generic adder tree, an accumulator over the window, then that filter's scale and bias, the layer shift, and an optional ReLU.", ["s3", "qmem", "wmem"], ["a_qr", "a_34", "a_wd"]],
+  ["The functional engine finishes the layer", "Optionally adds the saved shortcut, does a real 2×2 pooling with a line buffer, and applies the dropout mask. Each filter tile gets a fresh mask word in each sample.", ["s4", "s2", "sc"], ["a_mask", "a_sc"]],
+  ["Residual shortcut stays on chip", "The 1×1 shortcut layer writes its output into the on-chip <b>SC buffer</b>. The last 3×3 layer of the block reads it back in the same order and adds it. <span class='plain'>The skip connection no longer needs the host.</span>", ["s4", "sc"], ["a_sc"]],
+  ["MC dropout replays the cache", "The output of layer N−B (layer 19) is kept in the <b>IC cache</b> before dropout. Samples 2 to S skip straight to layer 20 and replay the cache with new masks. The reducer gives mean and variance of steering and collision.", ["s5", "s2"], ["a_ic", "a_rep"]],
+  ["The output goes back through DRAM", "Each layer's output leaves on the egress port, already in the order the next layer expects. <b>The host still carries it back in as the next layer's input</b>, until the AXI step is built.", ["s4", "host"], ["a_egr"]]
+];
+let FL = 0, flT = null;
+function drawFlow() {
+  const [title, text, boxes, arrows] = FLOW[FL];
+  const C = k => css(k), B = (id, x, y, w, h, t, sub, col) => `<g opacity="${boxes.includes(id) ? 1 : .3}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="9" fill="${C(col + "-bg")}" stroke="${C(col)}" stroke-width="${boxes.includes(id) ? 3 : 1.5}"/><text x="${x + w / 2}" y="${y + h / 2 - 2}" text-anchor="middle" font-size="13" font-weight="700" fill="${C("--ink")}">${t}</text><text x="${x + w / 2}" y="${y + h / 2 + 14}" text-anchor="middle" font-size="10.5" fill="${C("--muted")}">${sub}</text></g>`;
+  const A = (id, d) => `<path d="${d}" fill="none" stroke="${arrows.includes(id) ? C("--accent") : C("--line")}" stroke-width="${arrows.includes(id) ? 3 : 1.5}" class="${arrows.includes(id) ? "flow" : ""}" marker-end="url(#fa${arrows.includes(id) ? 1 : 0})"/>`;
+  $("#flSvg").innerHTML = `<defs><marker id="fa1" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="${C("--accent")}"/></marker><marker id="fa0" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="${C("--line")}"/></marker></defs>
+  ${B("host", 10, 110, 100, 120, "Host + DRAM", "off-chip", "--mem")}
+  ${B("desc", 150, 10, 140, 54, "Descriptor table", "64 × 160 bit", "--ctl")}
+  ${B("ctl", 330, 10, 130, 54, "Controller FSM", "S_LAYER … S_ADVANCE", "--ctl")}
+  ${B("s2", 490, 10, 140, 54, "Stage 2 sampler", "LFSR masks", "--ctl")}
+  ${B("s1", 150, 140, 120, 64, "Stage 1", "banks + address gen", "--mem")}
+  ${B("s3", 300, 140, 120, 64, "Stage 3", "multiply, add, requant", "--cmp")}
+  ${B("s4", 450, 140, 130, 64, "Stage 4", "SC add, pool, dropout", "--cmp")}
+  ${B("wmem", 150, 240, 120, 50, "Weight memory", "PF banks, resident", "--mem")}
+  ${B("qmem", 300, 240, 120, 50, "Scale/bias mem", "one per filter", "--mem")}
+  ${B("sc", 450, 240, 80, 50, "SC buffer", "shortcut", "--cache")}
+  ${B("s5", 545, 240, 90, 80, "Stage 5", "MC ctrl, IC, reducer", "--cache")}
+  ${A("a_desc", "M110,130 L130,130 L130,37 L148,37")}${A("a_w", "M110,265 L148,265")}${A("a_q", "M110,300 L285,300 L285,265 L298,265")}
+  ${A("a_dc", "M290,37 L328,37")}${A("a_in", "M110,172 L148,172")}${A("a_13", "M270,172 L298,172")}${A("a_wr", "M210,206 L210,238")}${A("a_wd", "M270,250 L325,207")}
+  ${A("a_qr", "M360,240 L360,206")}${A("a_34", "M420,172 L448,172")}${A("a_mask", "M545,64 L545,138")}${A("a_sc", "M490,240 L490,206")}
+  ${A("a_ic", "M570,204 L590,238")}${A("a_rep", "M600,64 L600,238")}${A("a_egr", "M515,140 L515,110 L60,110 L60,108")}`;
+  $("#flTitle").textContent = `${FL + 1}. ${title}`; $("#flText").innerHTML = `<p>${text}</p>`; $("#flPos").textContent = `step ${FL + 1} / ${FLOW.length}`;
+}
+$("#flNext").onclick = () => { FL = (FL + 1) % FLOW.length; drawFlow(); };
+$("#flPrev").onclick = () => { FL = (FL - 1 + FLOW.length) % FLOW.length; drawFlow(); };
+$("#flPlay").onclick = () => { if (flT) { clearInterval(flT); flT = null; $("#flPlay").textContent = "▶ Play"; } else { flT = setInterval(() => { FL = (FL + 1) % FLOW.length; drawFlow(); }, 3500); $("#flPlay").textContent = "⏸ Pause"; } };
+
+/* ---------------- Stage explorer ---------------- */
+const SC = { l: 1, s: 1, fsm: -1 };
+function flagsOf(l, s) {
+  const d = LAYERS[l - 1];
+  return { d, ic_write: s === 1 && l === DET, bypass: s > 1 && l <= DET, ic_read: s > 1 && l === DET + 1, mcd: l >= DET && l <= NL - 1, masked_in: l === NL, last: l === NL };
+}
+function fsmStates() { const f = flagsOf(SC.l, SC.s); if (f.bypass) return []; const st = []; if (SC.l === 1 && SC.s === 1) st.push(0); st.push(1); if (!(f.d.reuse && !f.ic_read)) st.push(2); st.push(3, 4, 5, 6); return st; }
+const FSM = [
+  ["S_IDLE", "Waits for start_inference. Stage 5 latches N, B and S. The host has already written the tables, the weights and the seed."],
+  ["S_LAYER", "Copies this layer's descriptor into the working register. For a replay layer it first waits until the mask FIFO holds enough words. Then it decides: already prefetched, reuse (skip loading), or start a new load."],
+  ["S_INGRESS", "Waits until the input map is in the bank. From DRAM, or from the IC cache for layer N−B+1 in samples 2..S. If the layer was prefetched, this ends almost at once."],
+  ["S_ARM", "The stall point. Waits for wready[layer] (weights present) and, for a dropout layer, for enough mask words. Flips Ping/Pong unless the layer reuses the bank. Pulses start_compute."],
+  ["S_COMPUTE", "The address generator issues one read per cycle. If the next layer is marked prefetch, its input starts loading into the free bank now."],
+  ["S_DRAIN", "Waits a fixed 11 cycles (PIPE_DRAIN) for the pipeline to empty. Output beats leave on the egress port."],
+  ["S_ADVANCE", "Stage 5 advances its layer and sample counters, then back to S_LAYER."]
+];
+function activePaths() {
+  const f = flagsOf(SC.l, SC.s), d = f.d, P = new Set();
+  if (f.bypass) return { P, f };
+  const next = LAYERS[SC.l] || null;
+  const per = {
+    0: ["pDesc", "pW", "pQh"],
+    1: ["pDescCtl"].concat(f.ic_read ? ["pRmask"] : []),
+    2: f.ic_read ? ["pReplay", "pRmask"] : (d.reuse ? [] : ["pIn"]),
+    3: ["pCtlS"].concat(f.mcd ? ["pMask"] : []),
+    4: ["p13", "p34", "pWr", "pQ"].concat(d.sc_write ? ["pScW"] : []).concat(d.sc_add ? ["pScR"] : []).concat(f.ic_write ? ["pPre"] : []).concat(f.last ? ["pOut"] : []).concat(next && next.prefetch && !f.last ? ["pPf"] : []).concat(d.reuse && !f.ic_read ? ["pReuse"] : []),
+    5: d.egress ? ["pEgr"] : [],
+    6: f.last && SC.s === SS ? ["pRes"] : []
+  };
+  if (SC.fsm < 0) fsmStates().forEach(i => per[i].forEach(p => P.add(p)));
+  else per[SC.fsm].forEach(p => P.add(p));
+  return { P, f };
+}
+function buildTopSvg() {
+  const C = k => css(k);
+  const box = (id, x, y, w, h, col, title, sub, stage) => `<g class="blk" id="${id}" data-stage="${stage}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="${C(col + "-bg")}" stroke="${C(col)}" stroke-width="2"/><text x="${x + w / 2}" y="${y + 22}" text-anchor="middle" font-weight="700" font-size="14" fill="${C("--ink")}">${title}</text>${sub.map((t, i) => `<text x="${x + w / 2}" y="${y + 40 + i * 15}" text-anchor="middle" font-size="11" fill="${C("--muted")}">${t}</text>`).join("")}</g>`;
+  const path = (id, d, col, label, lx, ly, anchor = "middle") => `<g id="${id}" class="pth"><defs><marker id="ah-${id}" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="${C(col)}"/></marker></defs><path d="${d}" fill="none" stroke="${C(col)}" stroke-width="3" marker-end="url(#ah-${id})"/>${label ? `<text x="${lx}" y="${ly}" font-size="10.5" fill="${C(col)}" text-anchor="${anchor}" font-family="ui-monospace,Consolas,monospace">${label}</text>` : ""}</g>`;
+  $("#topsvg").innerHTML = `
+  <rect x="145" y="2" width="750" height="494" rx="12" fill="none" stroke="${C("--muted")}" stroke-dasharray="6 5" opacity=".45"/>
+  <text x="155" y="488" font-size="12" fill="${C("--muted")}">bcnn_top.v</text>
+  ${box("bHost", 10, 40, 120, 425, "--mem", "Host + DRAM", ["off-chip", "(no AXI yet)"], 6)}
+  ${box("bDesc", 165, 20, 190, 70, "--ctl", "Descriptor table", ["64 entries × 160 bit", "read port a = layer, b = next"], 6)}
+  ${box("bCtl", 385, 20, 220, 70, "--ctl", "Controller FSM", ["7 states, wready[64] flags", "perf counters per layer"], 6)}
+  ${box("bS2", 640, 20, 220, 70, "--ctl", "Stage 2", ["Bernoulli sampler", "128-step warm-up, mask FIFO 64"], 2)}
+  <g class="blk" id="bMux" data-stage="1"><path d="M150,190 L172,203 L172,262 L150,275 z" fill="${C("--soft")}" stroke="${C("--muted")}" stroke-width="2"/><text x="161" y="292" text-anchor="middle" font-size="10" fill="${C("--muted")}">src</text></g>
+  ${box("bS1", 180, 150, 190, 160, "--mem", "Stage 1", ["Data buffer: Ping / Pong", "(c_tile, h, w) layout", "Address generator:", "tiles, stride, padding", "pad taps → 0"], 1)}
+  ${box("bS3", 405, 150, 175, 160, "--cmp", "Stage 3", ["PF PUs × PC MACs", "generic adder tree", "accumulate window", "per-filter requant", "ReLU"], 3)}
+  ${box("bS4", 615, 150, 220, 160, "--cmp", "Stage 4", ["SC add (saturating)", "2×2 pool, line buffer", "dropout: 1 mask word", "per filter tile"], 4)}
+  ${box("bW", 180, 335, 190, 60, "--mem", "Weight memory", ["PF banks × PC bytes, resident"], 1)}
+  ${box("bQ", 405, 335, 175, 60, "--mem", "Scale/bias memory", ["{scale16, bias32} per filter"], 3)}
+  ${box("bSC", 615, 335, 140, 60, "--cache", "SC buffer", ["shortcut, FWFT read"], 4)}
+  ${box("bS5", 405, 420, 470, 66, "--cache", "Stage 5", ["MC sample controller · IC cache (layer N−B) · replay dropout · reducer"], 5)}
+  ${path("pDesc", "M130,55 L163,55", "--ctl", "", 0, 0)}
+  ${path("pDescCtl", "M355,55 L383,55", "--ctl", "", 0, 0)}
+  ${path("pCtlS", "M495,90 L495,148", "--ctl", "start_compute", 500, 125, "start")}
+  ${path("pW", "M130,365 L178,365", "--mem", "once", 154, 357)}
+  ${path("pQh", "M130,410 L392,410 L392,375 L403,375", "--mem", "scale/bias once", 260, 404)}
+  ${path("pIn", "M130,215 L148,215", "--mem", "DRAM", 139, 207)}
+  ${path("pPf", "M130,250 L148,250", "--ok", "prefetch", 139, 244)}
+  <path d="M172,232 L178,232" stroke="${C("--muted")}" stroke-width="3"/>
+  ${path("pReuse", "M300,150 C300,120 250,120 250,148", "--cache", "reuse bank", 275, 118)}
+  ${path("p13", "M370,230 L403,230", "--mem", "data", 386, 222)}
+  ${path("pWr", "M370,365 L388,365 L388,290 L403,290", "--mem", "w_addr", 392, 330, "start")}
+  ${path("pQ", "M492,335 L492,312", "--mem", "", 0, 0)}
+  ${path("p34", "M580,230 L613,230", "--cmp", "", 0, 0)}
+  ${path("pMask", "M700,90 L700,148", "--ctl", "mask per tile", 706, 125, "start")}
+  ${path("pScW", "M660,310 L660,333", "--cache", "write", 655, 326, "end")}
+  ${path("pScR", "M720,333 L720,312", "--cache", "add", 726, 326, "start")}
+  ${path("pPre", "M785,310 L785,418", "--cache", "pre-mask → IC", 780, 360, "end")}
+  ${path("pOut", "M815,310 L815,418", "--cmp", "to reducer", 820, 400, "start")}
+  ${path("pRmask", "M850,90 L850,418", "--ctl", "replay masks", 855, 130, "start")}
+  ${path("pReplay", "M405,470 L160,470 L160,277", "--cache", "IC replay (samples 2..S)", 290, 462)}
+  ${path("pEgr", "M835,200 L885,200 L885,13 L70,13 L70,38", "--mem", "egress → host → next layer's input", 480, 9)}
+  ${path("pRes", "M405,450 L132,450", "--cache", "mean + variance", 268, 444)}
+  <text id="skipTxt" x="520" y="140" text-anchor="middle" font-size="15" font-weight="700" fill="${C("--muted")}"></text>`;
+  $$("#topsvg .blk").forEach(b => b.addEventListener("click", () => { openStage(+b.dataset.stage); $("#stagesHead").scrollIntoView({ behavior: "smooth" }); }));
+}
+function renderScenario() {
+  const { P, f } = activePaths(), d = f.d;
+  $$("#topsvg .pth").forEach(g => { const on = P.has(g.id); g.style.opacity = on ? 1 : .1; g.querySelector("path:not(defs path)").classList.toggle("flow", on); });
+  ["bS1", "bS3", "bS4", "bMux", "bW", "bQ", "bSC"].forEach(id => $("#" + id).classList.toggle("dim", f.bypass));
+  $("#skipTxt").textContent = f.bypass ? `Layer ${SC.l} is skipped in sample ${SC.s}` : "";
+  $("#exHead").textContent = `L${d.id}: ${d.name}`;
+  $("#exDesc").innerHTML = `${d.Hin}×${d.Win}×${d.C} → ${d.Hout}×${d.Wout}×${d.F}${d.pool !== "none" ? ` → pool → ${d.poolH}×${d.poolW}×${d.F}` : ""} · ${d.K}×${d.K} kernel, stride ${d.s}, pad t${d.pad[0]} b${d.pad[1]} l${d.pad[2]} r${d.pad[3]} · ${d.ct} channel tile${d.ct > 1 ? "s" : ""}, ${d.ft} filter tile${d.ft > 1 ? "s" : ""}`;
+  const F = [
+    ["reuse", d.reuse, "Read the same input bank again: no loading"], ["prefetch", d.prefetch, "Input was loaded while the previous layer computed"],
+    ["sc_write", d.sc_write, "Write this output into the SC buffer"], ["sc_add", d.sc_add, "Add the SC buffer back onto this output"],
+    ["pool", d.pool !== "none", "2×2 max pooling after the conv"], ["egress", d.egress, "Send the output out to the host"],
+    ["ic_write (Stage 5)", f.ic_write, "Keep this output in the IC cache"], ["ic_read (Stage 5)", f.ic_read, "Input replayed from the IC cache"],
+    ["mcd_en (Stage 5)", f.mcd, "Dropout mask on this layer's output"], ["input masked", f.masked_in, "Requant uses shift − N_LFSR (rescale)"]
+  ];
+  $("#flags").innerHTML = F.map(([n, on, dsc]) => `<div class="flag" style="padding:4px 10px;margin-bottom:4px"><span><b>${n}</b> <span class="small">${dsc}</span></span><span class="led ${on ? "on" : ""}"></span></div>`).join("");
+  let note;
+  if (f.bypass) note = `In sample ${SC.s}, layers 1 to ${DET} are not run. Their result is already in the IC cache. <span class="plain">We already know these answers, so we skip straight to the random part.</span>`;
+  else if (f.ic_read) note = `Sample ${SC.s}: the FC layer's input comes from the IC cache, and the replay dropout engine pops one fresh mask word per channel tile (8 words). <span class="plain">No DRAM read and no recomputation of layers 1 to 19.</span>`;
+  else if (f.ic_write) note = `Layer 19 is layer N − B. Its output is copied into the IC cache through the pre-mask tap, before dropout, and the dropout mask is applied to the copy going out. Its residual add uses the SC buffer written by layer 17.`;
+  else if (d.sc_write) note = `Residual shortcut: this 1×1 stride-2 layer writes its output into the on-chip SC buffer, beat by beat. It sends nothing to the host. The next layer reuses the same input bank.`;
+  else if (d.reuse) note = `This layer reads the same input bank as the shortcut layer before it. There is no ingress at all, which is why its load time is 0 cycles. <span class="plain">Two layers share one copy of the input.</span>`;
+  else if (d.sc_add) note = `Last conv of the block. As each output beat comes out, the matching beat is read from the SC buffer and added (saturating). Both layers produce beats in the same (f_tile, h, w) order, so beat k lines up with beat k.`;
+  else if (d.grp === "conv1") note = `Strip ${d.id - 1} of the first layer. The 200×200 image does not fit the input buffer in one go, so it is cut into 10 row strips. ${d.prefetch ? "This strip was prefetched into the free bank while the previous strip computed, so its load costs 1 cycle instead of about 4,600." : "The first strip cannot be prefetched, so its load (4,202 cycles) is exposed."}`;
+  else if (f.last) note = `The FC head is written as a 7×7 convolution with 2 filters. Its input was masked by dropout, so the requantizer uses shift − 1 to scale the result by 2 (inverted dropout). The output goes to the reducer.`;
+  else note = "Normal layer.";
+  $("#scNote").innerHTML = note;
+  const st = fsmStates();
+  $("#fsm").innerHTML = `<span class="st ${SC.fsm < 0 ? "cur" : ""}" data-i="-1" style="cursor:pointer;font-family:inherit">Whole layer</span>` + st.map(i => `<span class="arr">→</span><span class="st ${SC.fsm === i ? "cur" : ""}" data-i="${i}" style="cursor:pointer">${FSM[i][0]}</span>`).join("");
+  $$("#fsm .st").forEach(s => s.onclick = () => { SC.fsm = +s.dataset.i; renderScenario(); });
+  $("#fsmTxt").innerHTML = f.bypass ? "No FSM states run for a skipped layer." : SC.fsm < 0 ? (d.reuse && !f.ic_read ? "S_INGRESS is skipped because of the reuse flag. " : "") + "Showing every path this layer uses. Step through to see one state at a time." : `<b>${FSM[SC.fsm][0]}:</b> ${FSM[SC.fsm][1]}`;
+  $("#exL").value = SC.l; $("#exS").value = SC.s;
+  $$("#dnTable tr[data-l]").forEach(r => r.classList.toggle("selrow", +r.dataset.l === SC.l));
+  if (typeof renderS5 === "function") renderS5();
+}
+function selectLayer(l, s) { SC.l = l; SC.s = s; if (SC.s > 1 && SC.l <= DET) SC.l = DET + 1; SC.fsm = -1; renderScenario(); }
+function stepLayer(dir) {
+  let l = SC.l + dir, s = SC.s;
+  if (dir > 0 && l > NL) { if (s < SS) { s++; l = DET + 1; } else { s = 1; l = 1; } }
+  if (dir < 0 && (l < 1 || (s > 1 && l <= DET))) { if (s > 1) { s--; l = NL; } else { s = SS; l = NL; } }
+  selectLayer(l, s);
+}
+function initExplorer() {
+  $("#exL").innerHTML = LAYERS.map(l => `<option value="${l.id}">L${l.id}: ${l.name}</option>`).join("");
+  $("#exS").innerHTML = [1, 2, 3, 4].map(s => `<option>${s}</option>`).join("");
+  $("#exL").onchange = e => selectLayer(+e.target.value, SC.s);
+  $("#exS").onchange = e => selectLayer(SC.l, +e.target.value);
+  $("#exPrev").onclick = () => stepLayer(-1); $("#exNext").onclick = () => stepLayer(1);
+  let t = null; $("#exPlay").onclick = () => { if (t) { clearInterval(t); t = null; $("#exPlay").textContent = "▶ Auto-play"; } else { t = setInterval(() => stepLayer(1), 1600); $("#exPlay").textContent = "⏸ Pause"; } };
+  $("#fsmNext").onclick = () => { const st = fsmStates(); if (!st.length) return; const i = st.indexOf(SC.fsm); if (SC.fsm < 0) SC.fsm = st[0]; else if (i === st.length - 1) { stepLayer(1); return; } else SC.fsm = st[i + 1]; renderScenario(); };
+  $("#fsmPrev").onclick = () => { const st = fsmStates(); const i = st.indexOf(SC.fsm); if (SC.fsm < 0) return; SC.fsm = i <= 0 ? -1 : st[i - 1]; renderScenario(); };
+  buildTopSvg();
+}
+
+/* ================= Stage tabs ================= */
+const STAGES = [
+  { n: 1, name: "Stage 1: Buffers + address generator" },
+  { n: 2, name: "Stage 2: Bernoulli sampler" },
+  { n: 3, name: "Stage 3: Processing engine" },
+  { n: 4, name: "Stage 4: Functional engine + SC buffer" },
+  { n: 5, name: "Stage 5: MC control, IC, reducer" },
+  { n: 6, name: "Control: descriptor table + FSM" }
+];
+const changed = list => `<div class="row" style="margin:6px 0 10px">${list.map(c => `<span class="tag t-ok" title="fixed in v2">${c}</span>`).join("")}</div>`;
+const sub = (id, items) => `<div class="tabs subtabs" id="${id}">${items.map((t, i) => `<button data-i="${i}" class="${i ? "" : "on"}">${t}</button>`).join("")}</div>`;
+const STAGE_HTML = {
+1: `${changed(["D1 filter tiles", "D2 kernel/stride/padding", "L5 strips + deeper buffer", "L1 weight memory", "L7 resident weights", "D6 prefetch"])}
+<div class="grid g2"><div>
+<h4 style="margin-top:0">Concept</h4>
+<p>Stage 1 holds the layer's input and the weights, and decides what to read every clock cycle. <span class="plain">It is the pantry and the recipe reader: it hands the right ingredients to the cooks at the right moment.</span></p>
+<p>Three ideas make real layers possible. <b>Filter tiles</b> let a layer have more filters than the engine. <b>Padding and stride</b> let kernels from 1×1 to 7×7 slide correctly over the map. <b>Row strips</b> let a map that is too big for the buffer be processed in slices.</p>
+</div><div>
+<h4 style="margin-top:0">How it works</h4>
+<ol class="small" style="padding-left:18px">
+<li><b>Ingress</b> writes each incoming beat (PC channels of one pixel) to address (c_tile·H + h)·W + w in the write bank.</li>
+<li>There are two banks, <b>Ping and Pong</b>. One is read for compute while the other can be filled (prefetch).</li>
+<li>The <b>address generator</b> walks: filter tile → output row → output column → kernel row → kernel column → channel tile. One read per cycle.</li>
+<li>For each tap it computes h_in = h_out·stride + kh − pad_top and w_in = w_out·stride + kw − pad_left. If that is outside the map, the <b>pad flag</b> is set and the lanes are forced to 0.</li>
+<li>It also emits <b>w_addr = w_base + f_tile·(KH·KW·C_tiles) + step</b>. The weight memory returns all PF filters' weights for that step in the same cycle as the data.</li>
+<li>If <b>relu_in</b> is set, negative input bytes are also forced to 0 on the read path.</li>
+</ol></div></div>
+${sub("s1sub", ["Padding, stride and tiles walker", "Filter tiles + weight memory", "Row strips with halo", "Data order, Ping/Pong and prefetch"])}
+<div class="s1p" data-i="0">
+<p class="small">Pick a kernel, stride and padding. Step through the reads exactly as <code>read_addr_gen.v</code> issues them. Red cells are padding: they still cost a cycle but feed zeros.</p>
+<div class="row" style="margin-bottom:8px">
+<label class="ctrl">Input size<select id="wkH"><option>5</option><option selected>6</option><option>7</option></select></label>
+<label class="ctrl">Kernel<span class="seg" id="wkK"><button data-v="1">1×1</button><button data-v="3" class="on">3×3</button><button data-v="5">5×5</button></span></label>
+<label class="ctrl">Stride<span class="seg" id="wkS"><button data-v="1" class="on">1</button><button data-v="2">2</button></span></label>
+<label class="ctrl">Padding<span class="seg" id="wkP"><button data-v="0">0</button><button data-v="1" class="on">1</button><button data-v="2">2</button></span></label>
+<label class="ctrl">Channel tiles<span class="seg" id="wkC"><button data-v="1" class="on">1</button><button data-v="2">2</button></span></label>
+<label class="ctrl">Filter tiles<span class="seg" id="wkF"><button data-v="1">1</button><button data-v="2" class="on">2</button></span></label>
+</div>
+<div class="row" style="margin-bottom:8px"><button id="wkPrev">◀ Read</button><button id="wkNext">Read ▶</button><button id="wkPix">Next output pixel ▶▶</button><button id="wkTile">Next filter tile ▶▶▶</button><button id="wkPlay">▶ Play</button><input type="range" id="wkR" min="0" max="0" value="0" style="width:200px"><span class="pill" id="wkPos"></span></div>
+<div class="grid" style="grid-template-columns:minmax(0,1.1fr) minmax(0,.8fr) minmax(0,1.1fr);align-items:start">
+<div><div class="small"><b>Input bank</b> (with padding ring)</div><svg id="wkIn" viewBox="0 0 300 300" style="width:100%"></svg></div>
+<div><div class="small"><b>Output</b> of the current filter tile</div><svg id="wkOut" viewBox="0 0 200 200" style="width:100%"></svg><div id="wkTiles"></div></div>
+<div id="wkInfo"></div></div>
+<div class="grid g3" id="wkStats" style="margin-top:10px"></div>
+</div>
+<div class="s1p hidden" data-i="1">
+<p>A <b>filter tile</b> is a group of PF = 16 filters that the engine computes at the same time. A layer with F filters needs F/16 tiles. <span class="plain">The engine has 16 cooks. A 128-dish order is cooked in 8 rounds of 16, all from the same pantry.</span></p>
+<p>The key point: every tile re-reads the <b>same input bank</b>. Only the weights change. So the input is loaded once, not once per tile.</p>
+<div class="row" style="margin:8px 0"><label class="ctrl">DroNet layer<select id="ftL"></select></label></div>
+<div id="ftViz"></div>
+</div>
+<div class="s1p hidden" data-i="2">
+<p>The first layer's input is 200×200 pixels, more than the input buffer holds at once. It is cut into 10 <b>row strips</b>. Each strip is just another descriptor entry with its own height and padding. <span class="plain">Like scanning a long page in 10 slices instead of one photo.</span></p>
+<p>A strip must include a few extra input rows from its neighbours, called the <b>halo</b>, because a 5×5 kernel at stride 2 needs 2 rows above and below each output row. The halo rows overlap with the next strip.</p>
+<div class="row" style="margin:8px 0"><label class="ctrl">Strip<input type="range" id="stR" min="0" max="9" value="1"></label><span class="pill" id="stV"></span></div>
+<div class="grid g2"><svg id="stSvg" viewBox="0 0 420 330" style="width:100%"></svg><div id="stInfo"></div></div>
+</div>
+<div class="s1p hidden" data-i="3">
+<p><b>Data order.</b> Each beat holds PC = 16 channels of one pixel. Beats are stored channel tile first, then row, then column: address = (c_tile·H + h)·W + w. <span class="plain">All of channel group 0 for the whole map, then all of channel group 1.</span> The output of a layer comes out in (f_tile, h, w) order, which is exactly the (c_tile, h, w) order the next layer expects.</p>
+<div id="ordViz" style="margin:8px 0"></div>
+<p><b>Ping/Pong and prefetch.</b> The two banks let the next input load while the current layer computes. This only helps when the next input does not depend on the current output. In DroNet that is true only for the layer-1 strips.</p>
+<div class="row" style="margin:8px 0"><span class="ctrl">Prefetch<span class="seg" id="pfOn"><button data-v="0">Off</button><button data-v="1" class="on">On (v2)</button></span></span></div>
+<svg id="pfSvg" viewBox="0 0 860 150" style="width:100%"></svg>
+<p class="small" id="pfTxt"></p>
+</div>`,
+2: `${changed(["D14 128-step warm-up", "per-tile mask words", "sampler_ready signal"])}
+<div class="grid g2"><div>
+<h4 style="margin-top:0">Concept</h4>
+<p>Stage 2 makes the random dropout masks in the background. A <b>mask word</b> has PF = 16 bits, one per filter in a tile. A 1 keeps the filter, a 0 switches it off for this sample. <span class="plain">It flips 16 coins at a time so the engine knows which cooks sit out this round.</span></p>
+<p>The coins come from an <b>LFSR</b> (linear feedback shift register): a 128-bit register that shifts each cycle and feeds back the XOR of bits 127, 125, 100 and 98. <span class="plain">A cheap circuit that produces a long, random-looking bit stream.</span></p>
+</div><div>
+<h4 style="margin-top:0">How it works</h4>
+<ol class="small" style="padding-left:18px">
+<li>After reset or a new seed, the LFSR runs <b>128 warm-up steps</b> before any bit is used. Before v2, the first 128 bits were just the seed.</li>
+<li><b>sampler_ready</b> goes high when the warm-up ends. A new seed also flushes the SIPO and the FIFO.</li>
+<li>With N_LFSR generators (seeded seed XOR i), a mask bit is the AND of their top bits. Keep probability = 1/2^N_LFSR, so 50 % here.</li>
+<li>A <b>SIPO</b> collects PF bits into one word (PF cycles per word). The first bit becomes mask bit PF−1.</li>
+<li>Words go into a 64-deep <b>FWFT FIFO</b> that fills ahead and pauses when full.</li>
+<li>A dropout layer waits in S_ARM until the FIFO holds min(F_tiles, 64) words, so it has one per filter tile.</li>
+</ol></div></div>
+<div class="panel" style="background:var(--soft)">
+<div class="row"><span class="ctrl">Warm-up<span class="seg" id="lfW"><button data-v="0">Off (v1)</button><button data-v="1" class="on">On (v2)</button></span></span><button id="lfSeed">Load seed (reset)</button><button id="lfGen">Make 1 mask word</button><button id="lfGen8">Make 8 words (one layer-19 sample)</button><button id="lfPop">Engine pops a word</button><span class="flag" style="margin:0"><b>sampler_ready</b><span class="led" id="lfReady"></span></span></div>
+<div class="small" style="margin-top:8px">Seed, top 16 bits:</div><div class="bits" id="lfSeedBits"></div>
+<div class="small" style="margin-top:6px">Mask words in the FIFO (newest last):</div><div id="lfWords"></div>
+<div class="row" style="margin-top:8px"><span class="small" style="width:90px">FIFO</span><div class="bar" style="flex:1"><i id="lfFifo"></i></div><span class="pill" id="lfFifoN">0/64</span></div>
+<p class="small" id="lfInfo"></p></div>`,
+3: `${changed(["D4 generic adder tree", "per-filter scale and bias", "D13 rescale via shift − N_LFSR"])}
+<div class="grid g2"><div>
+<h4 style="margin-top:0">Concept</h4>
+<p>Stage 3 is the arithmetic. It has PF processing units, one per filter in the current tile. Each multiplies PC input channels by PC weights at once and sums them. <span class="plain">16 cooks, each mixing 16 ingredients per step.</span></p>
+<p>The window sum is then <b>requantized</b> back to INT8 with that filter's own scale and bias. <span class="plain">The big 32-bit total is squeezed back into an 8-bit number for the next layer.</span></p>
+</div><div>
+<h4 style="margin-top:0">How it works</h4>
+<ol class="small" style="padding-left:18px">
+<li>PC multipliers make 16-bit products.</li>
+<li>A <b>generic adder tree</b> pads PC up to the next power of two with zeros, then adds pairs level by level. Widths grow one bit per level and are worked out from PC.</li>
+<li>A 32-bit <b>accumulator</b> sums all KH·KW·C_tiles steps of the window.</li>
+<li>Requant: v = (acc·scale + (bias &lt;&lt; sh)) &gt;&gt; sh, saturated to INT8. scale and bias are read from the scale/bias memory row b_base/PF + f_tile.</li>
+<li>If this layer's <b>input was masked</b> by dropout, sh = shift − N_LFSR. That doubles the result at keep 0.5, which is inverted dropout for free.</li>
+<li>Optional <b>relu_out</b> sets negatives to 0.</li>
+</ol></div></div>
+${sub("s3sub", ["Generic adder tree", "Requant with per-filter scale/bias"])}
+<div class="s3p" data-i="0"><div class="row"><span class="ctrl">PC (channels per cycle)<span class="seg" id="atPC"><button data-v="3">3</button><button data-v="8">8</button><button data-v="16" class="on">16</button><button data-v="20">20</button><button data-v="32">32</button><button data-v="64">64</button></span></span></div>
+<svg id="atSvg" viewBox="0 0 860 230" style="width:100%"></svg><p class="small" id="atTxt"></p></div>
+<div class="s3p hidden" data-i="1">
+<div class="row"><span class="ctrl">Input masked by dropout?<span class="seg" id="rqM"><button data-v="0" class="on">No</button><button data-v="1">Yes (like L20)</button></span></span><span class="ctrl">relu_out<span class="seg" id="rqR"><button data-v="0">Off</button><button data-v="1" class="on">On</button></span></span><label class="ctrl">layer shift<input type="range" id="rqSh" min="1" max="10" value="6"></label><span class="pill" id="rqShV"></span><button id="rqNew">New sums</button></div>
+<div id="rqOut" style="margin-top:8px"></div></div>`,
+4: `${changed(["D7 on-chip SC buffer", "D8 real 2×2 pooling", "one mask word per filter tile"])}
+<div class="grid g2"><div>
+<h4 style="margin-top:0">Concept</h4>
+<p>Stage 4 applies three optional steps in order: <b>shortcut add</b>, <b>pooling</b>, <b>dropout</b>. The <b>SC buffer</b> next to it stores a residual block's shortcut on chip. <span class="plain">It finishes each dish: adds the side sauce, shrinks the portion, and removes the dishes of cooks who sat out.</span></p>
+</div><div>
+<h4 style="margin-top:0">How it works</h4>
+<ol class="small" style="padding-left:18px">
+<li><b>SC add</b>: beat k from the SC buffer is added to output beat k, saturated to INT8.</li>
+<li><b>Pooling</b>: a raster stream comes in. Horizontal pairs are reduced; even rows store their pair result in a one-row line buffer; odd rows combine with it and emit one pooled pixel.</li>
+<li><b>Pre-mask tap</b>: the value before dropout goes to Stage 5 (for the IC cache).</li>
+<li><b>Dropout</b>: on the first pixel of each filter tile, one mask word is popped and used for that whole tile.</li>
+</ol></div></div>
+${sub("s4sub", ["Residual block + SC buffer", "Line-buffer 2×2 pooling", "Dropout per filter tile"])}
+<div class="s4p" data-i="0">
+<p class="small">Step through block 1 (layers 11 to 13) and watch what moves where.</p>
+<div class="row" style="margin-bottom:8px"><button id="rbPrev">◀</button><button id="rbNext">Next ▶</button><span class="pill" id="rbPos"></span></div>
+<svg id="rbSvg" viewBox="0 0 860 260" style="width:100%"></svg><p id="rbTxt"></p></div>
+<div class="s4p hidden" data-i="1">
+<div class="row"><span class="ctrl">Mode<span class="seg" id="plM"><button data-v="max" class="on">max</button><button data-v="avg">avg</button></span></span><button id="plPrev">◀</button><button id="plNext">Next pixel ▶</button><button id="plPlay">▶ Play</button><button id="plNew">New values</button><span class="pill" id="plPos"></span></div>
+<svg id="plSvg" viewBox="0 0 860 260" style="width:100%"></svg><p class="small" id="plTxt"></p></div>
+<div class="s4p hidden" data-i="2">
+<p class="small">Layer 19 has 128 filters, so 8 filter tiles. Each tile gets its own 16-bit mask word in each sample. Before v2 a layer had one mask word, which only worked up to 64 filters.</p>
+<div class="row"><button id="dtNew">New sample (8 fresh words)</button><span class="ctrl">Show tile<input type="range" id="dtT" min="0" max="7" value="0"></span><span class="pill" id="dtTV"></span></div>
+<div id="dtOut" style="margin-top:8px"></div></div>`,
+5: `<div class="grid g2"><div>
+<h4 style="margin-top:0">Concept</h4>
+<p>Stage 5 runs the Bayesian schedule. It counts layers and samples, keeps the IC cache, replays it, and averages the outputs. <span class="plain">The bookkeeper that knows when to save, when to skip and when to replay.</span></p>
+<p>det = N − B = 19 is the last fixed layer. Its output is identical in every sample, so it is computed once and cached.</p>
+</div><div>
+<h4 style="margin-top:0">How it works</h4>
+<ol class="small" style="padding-left:18px">
+<li>Sample 1: all 20 layers run. At layer 19 the pre-mask output (7×7×128, 392 beats) is written into the IC.</li>
+<li>Dropout is applied to layer 19's output (mcd_en on layers det..N−1).</li>
+<li>Samples 2..S: layers 1..19 are skipped. Layer 20's ingress reads the IC, and the replay dropout engine pops one mask word per channel tile (8 words).</li>
+<li>The <b>reducer</b> keeps Σx and Σx² per output, then mean = trunc(Σx/s) and variance = floor(Σx²/s) − mean².</li>
+<li>With UAMH, UMPS packs the IC, U-Tagging can spill lines to DRAM, and early exit can stop before S.</li>
+</ol></div></div>
+<div class="panel" style="background:var(--soft)"><h4 style="margin-top:0">Stage 5 flags for the layer selected above</h4><div id="s5flags"></div></div>`,
+6: `${changed(["layer descriptor table", "wready per layer", "perf counters", "SC port removed"])}
+<div class="grid g2"><div>
+<h4 style="margin-top:0">Concept</h4>
+<p>Before v2, every layer setting was a live input pin. The host had to change them at exactly the right moment, even during MC replay. Now the host writes a <b>64-entry descriptor table</b> once. <span class="plain">Instead of shouting instructions during cooking, the host leaves a stack of recipe cards.</span></p>
+<p>The table has two read ports: one for the current layer, one for the next (so prefetch knows what to load).</p>
+</div><div>
+<h4 style="margin-top:0">Host flow, in order</h4>
+<ol class="small" style="padding-left:18px">
+<li>Write the descriptors, the weights and the scale/bias entries.</li>
+<li>Set the <b>wready</b> flags, all at once or one by one while earlier layers run.</li>
+<li>Load the LFSR seed.</li>
+<li>Pulse start_inference.</li>
+<li>Stream each layer's input whenever dram_data_ready is high.</li>
+<li>Collect the egress beats.</li>
+</ol></div></div>
+<h4>The 160-bit descriptor: click a field</h4>
+<div class="row" style="margin-bottom:8px"><label class="ctrl">Show values for<select id="dsL"></select></label></div>
+<svg id="dsSvg" viewBox="0 0 860 120" style="width:100%"></svg>
+<div id="dsInfo" class="callout" style="font-size:14px"></div>
+<h4>Per-layer cycle counters</h4>
+<p class="small">Latched at the end of every layer: <b>ingress</b> (load time not hidden), <b>compute</b> (S_COMPUTE + S_DRAIN), <b>stall</b> (waiting for the descriptor slot, masks, weights or an early-exit decision), and <b>prefetch</b> (load time hidden behind compute). The DroNet layer map uses them.</p>`
+};
+function openStage(n) { $$("#stageTabs button").forEach(b => b.classList.toggle("on", +b.dataset.n === n)); $$("#stagePanels > div").forEach(p => p.classList.toggle("hidden", +p.dataset.n !== n)); }
+function subInit(id, cls) { $("#" + id).addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; $$("#" + id + " button").forEach(x => x.classList.toggle("on", x === b)); $$("." + cls).forEach(p => p.classList.toggle("hidden", p.dataset.i !== b.dataset.i)); }); }
+function buildStages() {
+  STAGES.forEach(s => { const b = el("button", { "data-n": s.n }, s.name); b.onclick = () => openStage(s.n); $("#stageTabs").appendChild(b); $("#stagePanels").appendChild(el("div", { "data-n": s.n, class: "panel" }, STAGE_HTML[s.n])); });
+  subInit("s1sub", "s1p"); subInit("s3sub", "s3p"); subInit("s4sub", "s4p");
+  openStage(1);
+}
+
+/* ---- Stage 1: walker ---- */
+const WK = { i: 0, seq: [] };
+function wkParams() { const H = +$("#wkH").value, K = +segVal("wkK"), s = +segVal("wkS"), p = +segVal("wkP"), ct = +segVal("wkC"), ft = +segVal("wkF"); const Ho = Math.floor((H + 2 * p - K) / s) + 1; return { H, W: H, K, s, p, ct, ft, Ho, Wo: Ho }; }
+function wkBuild() {
+  const P = wkParams(); WK.seq = [];
+  if (P.Ho < 1) { WK.P = P; return; }
+  const steps = P.K * P.K * P.ct;
+  for (let f = 0; f < P.ft; f++) for (let ho = 0; ho < P.Ho; ho++) for (let wo = 0; wo < P.Wo; wo++) { let step = 0; for (let kh = 0; kh < P.K; kh++) for (let kw = 0; kw < P.K; kw++) for (let c = 0; c < P.ct; c++) { const hi = ho * P.s + kh - P.p, wi = wo * P.s + kw - P.p, pad = !(hi >= 0 && hi < P.H && wi >= 0 && wi < P.W); WK.seq.push({ f, ho, wo, kh, kw, c, hi, wi, pad, addr: pad ? 0 : (c * P.H + hi) * P.W + wi, waddr: f * steps + step, step, wdone: kh === P.K - 1 && kw === P.K - 1 && c === P.ct - 1 }); step++; } }
+  WK.P = P; WK.i = Math.min(WK.i, WK.seq.length - 1); if (WK.i < 0) WK.i = 0; $("#wkR").max = Math.max(0, WK.seq.length - 1);
+}
+function wkDraw() {
+  const P = WK.P;
+  if (!WK.seq.length) { $("#wkInfo").innerHTML = "<p class='small'>This kernel does not fit. Add padding or shrink the kernel.</p>"; $("#wkIn").innerHTML = ""; $("#wkOut").innerHTML = ""; return; }
+  const r = WK.seq[WK.i]; $("#wkR").value = WK.i; $("#wkPos").textContent = `read ${WK.i + 1} / ${WK.seq.length}`;
+  const n = P.H + 2 * P.p, cs = Math.min(40, 280 / n), o = 10, tileCol = [css("--mem"), css("--cmp")];
+  let h = "";
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const hi = y - P.p, wi = x - P.p, inMap = hi >= 0 && hi < P.H && wi >= 0 && wi < P.W;
+    const inWin = hi >= r.ho * P.s - P.p && hi < r.ho * P.s - P.p + P.K && wi >= r.wo * P.s - P.p && wi < r.wo * P.s - P.p + P.K;
+    const cur = hi === r.hi && wi === r.wi;
+    let fill = inMap ? css("--mem-bg") : css("--soft"), stroke = inMap ? css("--mem") : css("--line");
+    if (inWin) fill = inMap ? css("--cmp-bg") : css("--bad-bg");
+    if (cur) fill = inMap ? css("--ok") : css("--bad");
+    h += `<rect x="${o + x * cs}" y="${o + y * cs}" width="${cs - 3}" height="${cs - 3}" rx="4" fill="${fill}" stroke="${stroke}" ${inMap ? "" : 'stroke-dasharray="3 2"'}/>`;
+    if (inMap && cs > 26) h += `<text x="${o + x * cs + cs / 2 - 1.5}" y="${o + y * cs + cs / 2 + 3}" text-anchor="middle" font-size="${cs > 34 ? 10 : 8}" fill="${cur ? "#fff" : css("--muted")}">${hi},${wi}</text>`;
+    else if (!inMap) h += `<text x="${o + x * cs + cs / 2 - 1.5}" y="${o + y * cs + cs / 2 + 4}" text-anchor="middle" font-size="10" fill="${cur ? "#fff" : css("--muted")}">0</text>`;
+  }
+  const wx = o + (r.wo * P.s) * cs, wy = o + (r.ho * P.s) * cs;
+  h += `<rect x="${wx - 2}" y="${wy - 2}" width="${P.K * cs + 1}" height="${P.K * cs + 1}" fill="none" stroke="${css("--cmp")}" stroke-width="3" rx="5"/>`;
+  $("#wkIn").setAttribute("viewBox", `0 0 ${n * cs + 20} ${n * cs + 20}`); $("#wkIn").innerHTML = h;
+  const oc = Math.min(40, 180 / P.Ho); let g = "";
+  for (let y = 0; y < P.Ho; y++) for (let x = 0; x < P.Wo; x++) { const idx = (y * P.Wo + x), curIdx = r.ho * P.Wo + r.wo, done = idx < curIdx || (idx === curIdx && r.wdone); g += `<rect x="${8 + x * oc}" y="${8 + y * oc}" width="${oc - 3}" height="${oc - 3}" rx="4" fill="${done ? tileCol[r.f] : css("--soft")}" opacity="${done ? .8 : 1}" stroke="${idx === curIdx ? css("--ink") : css("--line")}" stroke-width="${idx === curIdx ? 2.5 : 1}"/>`; }
+  $("#wkOut").setAttribute("viewBox", `0 0 ${P.Wo * oc + 16} ${P.Ho * oc + 16}`); $("#wkOut").innerHTML = g;
+  $("#wkTiles").innerHTML = Array.from({ length: P.ft }, (_, f) => `<span class="tag" style="background:${f === r.f ? tileCol[f] : css("--soft")};color:${f === r.f ? "#fff" : css("--muted")};margin:4px 4px 0 0">tile ${f}: filters ${f * 16}–${f * 16 + 15}</span>`).join("");
+  const steps = P.K * P.K * P.ct;
+  $("#wkInfo").innerHTML = `<dl class="kv">
+   <dt>loop counters</dt><dd>ft ${r.f} · h_out ${r.ho} · w_out ${r.wo} · kh ${r.kh} · kw ${r.kw} · ct ${r.c}</dd>
+   <dt>h_in</dt><dd>${r.ho}·${P.s} + ${r.kh} − ${P.p} = <b>${r.hi}</b></dd>
+   <dt>w_in</dt><dd>${r.wo}·${P.s} + ${r.kw} − ${P.p} = <b>${r.wi}</b></dd>
+   <dt>pad flag</dt><dd style="color:${r.pad ? "var(--bad)" : "var(--ok)"}"><b>${r.pad ? "1 → lanes forced to 0" : "0 → real data"}</b></dd>
+   <dt>read address</dt><dd>${r.pad ? "0 (ignored)" : `(${r.c}·${P.H} + ${r.hi})·${P.W} + ${r.wi} = <b>${r.addr}</b>`}</dd>
+   <dt>weight address</dt><dd>0 + ${r.f}·${steps} + ${r.step} = <b>${r.waddr}</b></dd>
+   <dt>window_done</dt><dd>${r.wdone ? "<b>1</b>: accumulator releases this output pixel" : "0"}</dd></dl>
+   <p class="small">Output size = (${P.H} + ${P.p} + ${P.p} − ${P.K}) / ${P.s} + 1 = <b>${P.Ho}</b> (floor). The host writes this into the descriptor; the hardware does not compute it.</p>`;
+  const padN = WK.seq.filter(x => x.pad).length;
+  $("#wkStats").innerHTML = `<div class="card"><div class="k">Reads (cycles)</div><div class="big">${WK.seq.length}</div><div class="small">${P.ft} tiles × ${P.Ho}×${P.Wo} pixels × ${P.K}×${P.K} taps × ${P.ct} ch-tiles</div></div>
+  <div class="card"><div class="k">Padding reads</div><div class="big">${padN}</div><div class="small">${(padN / WK.seq.length * 100).toFixed(0)} % of cycles feed zeros</div></div>
+  <div class="card"><div class="k">Input loads</div><div class="big">1</div><div class="small">All ${P.ft} filter tile${P.ft > 1 ? "s re-read" : " reads"} the same bank. Only the weight address jumps by ${steps} per tile.</div></div>`;
+}
+let wkT = null;
+function initWalker() {
+  ["wkK", "wkS", "wkP", "wkC", "wkF"].forEach(id => segInit(id, () => { WK.i = 0; wkBuild(); wkDraw(); }));
+  $("#wkH").onchange = () => { WK.i = 0; wkBuild(); wkDraw(); };
+  $("#wkNext").onclick = () => { WK.i = Math.min(WK.seq.length - 1, WK.i + 1); wkDraw(); };
+  $("#wkPrev").onclick = () => { WK.i = Math.max(0, WK.i - 1); wkDraw(); };
+  $("#wkPix").onclick = () => { let i = WK.i; while (i < WK.seq.length - 1 && !WK.seq[i].wdone) i++; WK.i = Math.min(WK.seq.length - 1, i + 1); wkDraw(); };
+  $("#wkTile").onclick = () => { const f = WK.seq[WK.i].f; let i = WK.i; while (i < WK.seq.length - 1 && WK.seq[i].f === f) i++; WK.i = i; wkDraw(); };
+  $("#wkR").oninput = e => { WK.i = +e.target.value; wkDraw(); };
+  $("#wkPlay").onclick = () => { if (wkT) { clearInterval(wkT); wkT = null; $("#wkPlay").textContent = "▶ Play"; return; } $("#wkPlay").textContent = "⏸"; wkT = setInterval(() => { if (WK.i >= WK.seq.length - 1) { clearInterval(wkT); wkT = null; $("#wkPlay").textContent = "▶ Play"; return; } WK.i++; wkDraw(); }, 160); };
+  wkBuild(); wkDraw();
+}
+/* ---- Stage 1: filter tiles + weight memory ---- */
+function drawFt() {
+  const d = LAYERS[+$("#ftL").value - 1], steps = d.K * d.K * d.ct, cols = [css("--mem"), css("--cmp"), css("--ctl"), css("--cache"), css("--ok"), css("--warn"), css("--bad"), css("--muted")];
+  let filt = `<div class="small"><b>${d.F} filters → ${d.ft} filter tile${d.ft > 1 ? "s" : ""}</b> of PF = 16${d.F < 16 ? " (the 2 FC filters are padded to a full tile)" : ""}</div><div style="display:flex;flex-wrap:wrap;gap:3px;margin:6px 0 12px">`;
+  for (let f = 0; f < Math.max(d.F, 16); f++) filt += `<span title="filter ${f}" style="width:14px;height:14px;border-radius:3px;background:${cols[Math.floor(f / 16) % 8]};opacity:${f < d.F ? .85 : .2}"></span>`;
+  filt += "</div>";
+  let passes = `<div class="small"><b>Passes over the same input bank</b> (${d.Hin}×${d.Win}×${d.C} loaded once)</div>`;
+  for (let t = 0; t < d.ft; t++) passes += `<div class="barrow" style="grid-template-columns:90px 1fr 210px"><span class="small">tile ${t}</span><div class="bar"><i style="width:100%;background:${cols[t % 8]};opacity:.7"></i></div><span class="mono small">w_addr ${d.w_base + t * steps} … ${d.w_base + (t + 1) * steps - 1}</span></div>`;
+  const rows = Math.min(d.ft * steps, 24);
+  let wm = `<svg viewBox="0 0 860 ${40 + rows * 12}" style="width:100%"><text x="0" y="12" font-size="11" fill="${css("--muted")}">Weight memory: 16 banks (one per filter in a tile), each word = PC = 16 bytes (one filter × 16 input channels)</text>`;
+  for (let b = 0; b < 16; b++) wm += `<text x="${110 + b * 46 + 20}" y="30" text-anchor="middle" font-size="10" fill="${css("--muted")}">bank ${b}</text>`;
+  for (let rI = 0; rI < rows; rI++) { const t = Math.floor(rI / steps), stp = rI % steps; wm += `<text x="100" y="${46 + rI * 12}" text-anchor="end" font-size="9.5" font-family="ui-monospace,Consolas,monospace" fill="${css("--muted")}">addr ${d.w_base + rI}${stp === 0 ? ` (tile ${t})` : ""}</text>`; for (let b = 0; b < 16; b++) wm += `<rect x="${110 + b * 46}" y="${37 + rI * 12}" width="42" height="10" rx="2" fill="${cols[t % 8]}" opacity="${t * 16 + b < d.F ? .55 : .12}"/>`; }
+  wm += "</svg>";
+  $("#ftViz").innerHTML = filt + passes + `<p class="small">steps per tile = KH·KW·C_tiles = ${d.K}·${d.K}·${d.ct} = <b>${steps}</b>. Word address = w_base + f_tile·${steps} + (kh·${d.K} + kw)·${d.ct} + c_tile, and the bank is the filter number within the tile. One read returns all 16 banks at once: the weights of 16 filters for one tap.${d.ft * steps > rows ? ` Showing the first ${rows} of ${d.ft * steps} words.` : ""}</p>` + wm +
+    `<p class="small">Scale/bias memory row for tile t = b_base/16 + t = ${d.b_base / 16} + t. <b>Weights stay resident</b>: they are written once per run and reused by every MC sample (fix L7; before, they were re-sent every layer and sample, 91 % of traffic).</p>`;
+}
+/* ---- Stage 1: strips ---- */
+function drawStrip() {
+  const k = +$("#stR").value; $("#stV").textContent = "strip " + k;
+  const r0 = 10 * k, first = 2 * r0 - 2, last = 2 * (r0 + 9) + 2, f = Math.max(0, first), l = Math.min(199, last);
+  const Y = v => 15 + v * 1.5; let h = `<text x="60" y="10" text-anchor="middle" font-size="11" fill="${css("--muted")}">input rows 0–199</text>`;
+  h += `<rect x="30" y="${Y(0)}" width="60" height="${200 * 1.5}" fill="${css("--soft")}" stroke="${css("--line")}"/>`;
+  for (let j = 0; j < 10; j++) { const a = Math.max(0, 20 * j - 2), b = Math.min(199, 20 * j + 20); h += `<line x1="26" x2="30" y1="${Y(a)}" y2="${Y(a)}" stroke="${css("--muted")}"/>`; }
+  h += `<rect x="30" y="${Y(f)}" width="60" height="${(l - f + 1) * 1.5}" fill="${css("--mem")}" opacity=".35"/>`;
+  if (k > 0) h += `<rect x="30" y="${Y(f)}" width="60" height="${3 * 1.5}" fill="${css("--warn")}"/>`;
+  if (k < 9) h += `<rect x="30" y="${Y(l - 2)}" width="60" height="${3 * 1.5}" fill="${css("--warn")}"/>`;
+  if (first < 0) h += `<rect x="30" y="${Y(0) - 3}" width="60" height="3" fill="${css("--bad")}"/>`;
+  if (last > 199) h += `<rect x="30" y="${Y(200)}" width="60" height="3" fill="${css("--bad")}"/>`;
+  h += `<text x="95" y="${Y(f) + 8}" font-size="10" fill="${css("--mem")}">row ${f}</text><text x="95" y="${Y(l)}" font-size="10" fill="${css("--mem")}">row ${l}</text>`;
+  h += `<path d="M100,${Y((f + l) / 2)} L190,${Y(r0 * 2 + 9)}" stroke="${css("--muted")}" fill="none" marker-end="url(#stA)"/><defs><marker id="stA" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="${css("--muted")}"/></marker></defs>`;
+  h += `<text x="240" y="10" text-anchor="middle" font-size="11" fill="${css("--muted")}">conv out 0–99</text><rect x="210" y="${Y(0)}" width="60" height="300" fill="${css("--soft")}" stroke="${css("--line")}"/><rect x="210" y="${Y(r0 * 2)}" width="60" height="${10 * 3}" fill="${css("--cmp")}" opacity=".6"/>`;
+  h += `<text x="360" y="10" text-anchor="middle" font-size="11" fill="${css("--muted")}">pooled 0–49</text><rect x="330" y="${Y(0)}" width="60" height="300" fill="${css("--soft")}" stroke="${css("--line")}"/><rect x="330" y="${Y(r0 * 2)}" width="60" height="${10 * 3}" fill="${css("--ok")}" opacity=".6"/>`;
+  h += `<text x="240" y="${Y(r0 * 2) + 18}" text-anchor="middle" font-size="10" fill="#fff">rows ${r0}–${r0 + 9}</text><text x="360" y="${Y(r0 * 2) + 18}" text-anchor="middle" font-size="10" fill="#fff">rows ${r0 / 2}–${r0 / 2 + 4}</text>`;
+  $("#stSvg").innerHTML = h;
+  const d = LAYERS[k];
+  $("#stInfo").innerHTML = `<dl class="kv"><dt>descriptor</dt><dd>L${d.id}</dd><dt>conv output rows</dt><dd>${r0}–${r0 + 9} (10 rows × 100)</dd><dt>input rows needed</dt><dd>2·${r0} − 2 = ${first} … 2·${r0 + 9} + 2 = ${last}</dd><dt>after clipping</dt><dd>${f}–${l} → H_in = <b>${d.Hin}</b></dd><dt>pad_t / pad_b</dt><dd>${d.pad[0]} / ${d.pad[1]}</dd><dt>pad_l / pad_r</dt><dd>2 / 2 (full width)</dd><dt>prefetch</dt><dd>${d.prefetch ? "1: loaded during the previous strip" : "0: first strip, load exposed"}</dd><dt>cycles (load / compute)</dt><dd>${fmt(d.cyc.ing)} / ${fmt(d.cyc.comp)}</dd></dl>
+  <p class="small"><span style="color:var(--warn)">■</span> Halo rows shared with the neighbouring strip (3 rows each side). ${first < 0 ? "<span style='color:var(--bad)'>■</span> Rows above the image do not exist, so this strip gets pad_t = 2 (zeros). " : ""}${last > 199 ? "<span style='color:var(--bad)'>■</span> Row 200 does not exist, so this strip gets pad_b = 1. " : ""}Strips in the middle need no padding at all: their halo comes from real rows.</p>
+  <p class="small">The 10 pooled strips (5×50×32 each) stack into the 50×50×32 map that the host feeds to layer 11.</p>`;
+}
+/* ---- Stage 1: order + prefetch ---- */
+function drawOrd() {
+  let h = `<div class="small">Example: 3×3 map with 2 channel tiles (32 channels). Each box is one beat = 16 channels of one pixel, labelled (c_tile, h, w) and its bank address.</div><div style="display:flex;flex-wrap:wrap;gap:3px;margin-top:6px">`;
+  for (let c = 0; c < 2; c++) for (let y = 0; y < 3; y++) for (let x = 0; x < 3; x++) h += `<div style="border:2px solid ${c ? "var(--cmp)" : "var(--mem)"};background:${c ? "var(--cmp-bg)" : "var(--mem-bg)"};border-radius:6px;padding:2px 6px;font-family:var(--mono);font-size:11px;text-align:center">(${c},${y},${x})<br><b>${(c * 3 + y) * 3 + x}</b></div>`;
+  $("#ordViz").innerHTML = h + "</div>";
+}
+function drawPf() {
+  const on = segVal("pfOn") === "1", load = 4600, comp = 50013, n = 4, sc = 820 / (load + n * comp + load);
+  let h = "", x = 20, t = 0; const lane = (b, t0, d, col, txt) => { h += `<rect x="${20 + t0 * sc}" y="${b ? 80 : 30}" width="${Math.max(2, d * sc)}" height="30" rx="4" fill="${col}" opacity=".8"/>${d * sc > 40 ? `<text x="${20 + (t0 + d / 2) * sc}" y="${(b ? 80 : 30) + 19}" text-anchor="middle" font-size="11" fill="#fff">${txt}</text>` : ""}`; };
+  h += `<text x="2" y="50" font-size="11" fill="${css("--muted")}">Ping</text><text x="2" y="100" font-size="11" fill="${css("--muted")}">Pong</text>`;
+  if (on) { lane(0, 0, load, css("--mem"), "load"); t = load; for (let i = 0; i < n; i++) { lane(i % 2, t, comp, css("--cmp"), `compute strip ${i}`); if (i < n - 1) lane((i + 1) % 2, t, load, css("--ok"), "prefetch"); t += comp + 1; } }
+  else { for (let i = 0; i < n; i++) { lane(i % 2, t, load, css("--mem"), "load"); t += load; lane(i % 2, t, comp, css("--cmp"), `compute strip ${i}`); t += comp; } }
+  h += `<line x1="20" x2="${20 + t * sc}" y1="128" y2="128" stroke="${css("--ink")}"/><text x="${20 + t * sc}" y="144" text-anchor="end" font-size="11" fill="${css("--ink")}">first 4 strips: ${fmt(t)} cycles</text>`;
+  $("#pfSvg").innerHTML = h;
+  $("#pfTxt").innerHTML = on ? "With prefetch, each strip's input (about 4,600 cycles of loading) goes into the free bank while the previous strip computes. Strips 2 to 10 then start after just 1 cycle of exposed load. Across 10 strips this hides about 41,000 cycles." : "Without prefetch, every strip waits for its full load before compute starts. This is how v1 always worked (D6).";
+}
+
+/* ---- Stage 2: sampler ---- */
+const M128 = (1n << 128n) - 1n, SEED = 0xACE1_2468_9BDF_1357_0F1E_2D3C_4B5A_6978n;
+const LF = { r: SEED, warm: 0, words: [], kept: 0, tot: 0 };
+const bitOf = (x, i) => Number((x >> BigInt(i)) & 1n);
+function lfStep() { const o = bitOf(LF.r, 127), fb = BigInt(bitOf(LF.r, 127) ^ bitOf(LF.r, 125) ^ bitOf(LF.r, 100) ^ bitOf(LF.r, 98)); LF.r = ((LF.r << 1n) | fb) & M128; return o; }
+function lfSeed() { LF.r = SEED; LF.words = []; LF.kept = 0; LF.tot = 0; LF.warm = 0; if (segVal("lfW") === "1") { for (let i = 0; i < 128; i++) lfStep(); LF.warm = 128; } drawLf(); }
+function lfGen(n) { for (let k = 0; k < n && LF.words.length < 64; k++) { const w = []; for (let i = 0; i < 16; i++) w.push(lfStep()); LF.words.push(w); LF.kept += w.reduce((a, b) => a + b, 0); LF.tot += 16; } drawLf(); }
+function drawLf() {
+  const seedTop = SEED.toString(2).padStart(128, "0").slice(0, 16).split("").map(Number);
+  $("#lfSeedBits").innerHTML = seedTop.map(b => `<span class="${b ? "one" : "zero"}">${b}</span>`).join("");
+  $("#lfReady").classList.toggle("on", segVal("lfW") === "0" || LF.warm >= 128);
+  $("#lfWords").innerHTML = LF.words.length ? LF.words.slice(-8).map((w, i) => `<div class="row" style="gap:6px;margin:2px 0"><span class="small mono" style="width:70px">word ${LF.words.length - Math.min(8, LF.words.length) + i}</span><div class="bits">${w.map(b => `<span class="${b ? "one" : "zero"}">${b}</span>`).join("")}</div></div>`).join("") : '<span class="small">empty</span>';
+  $("#lfFifo").style.width = (LF.words.length / 64 * 100) + "%"; $("#lfFifo").style.background = css("--ctl"); $("#lfFifoN").textContent = LF.words.length + "/64";
+  const firstSame = LF.words.length && LF.words[0].join("") === seedTop.join("");
+  $("#lfInfo").innerHTML = `Keep rate so far: <b>${LF.tot ? (LF.kept / LF.tot * 100).toFixed(0) + " %" : "—"}</b> (expected 50 %). ` + (LF.words.length ? (firstSame ? `<b style="color:var(--bad)">The first word equals the top 16 bits of the seed.</b> That is the v1 bug D14: without warm-up the first 128 bits are not random.` : `The first word does not repeat the seed, because the LFSR ran 128 warm-up steps first.`) : "") + (LF.words.length >= 8 ? " Layer 19 has 8 filter tiles, so it needs 8 words per sample; S_ARM waits until 8 are in the FIFO." : "");
+}
+function initLf() { segInit("lfW", lfSeed); $("#lfSeed").onclick = lfSeed; $("#lfGen").onclick = () => lfGen(1); $("#lfGen8").onclick = () => lfGen(8); $("#lfPop").onclick = () => { LF.words.shift(); drawLf(); }; lfSeed(); }
+
+/* ---- Stage 3: adder tree + requant ---- */
+function drawAt() {
+  const pc = +segVal("atPC"), P = 2 ** Math.ceil(Math.log2(Math.max(2, pc))), lv = Math.log2(P);
+  let h = "", cnt = P; const W = 820;
+  for (let l = 0; l <= lv; l++) {
+    const y = 20 + l * (190 / lv);
+    for (let i = 0; i < cnt; i++) { const x = 20 + (i + .5) * W / cnt, pad = l === 0 && i >= pc; h += `<circle cx="${x}" cy="${y}" r="${Math.max(2.5, Math.min(8, 300 / cnt))}" fill="${pad ? css("--soft") : l === 0 ? css("--cmp") : css("--accent")}" stroke="${pad ? css("--muted") : "none"}" stroke-dasharray="2 2"/>`; if (l < lv && i % 2 === 0) { const nx = 20 + (i / 2 + .5) * W / (cnt / 2), ny = 20 + (l + 1) * (190 / lv); h += `<line x1="${x}" y1="${y}" x2="${nx}" y2="${ny}" stroke="${css("--line")}"/><line x1="${20 + (i + 1.5) * W / cnt}" y1="${y}" x2="${nx}" y2="${ny}" stroke="${css("--line")}"/>`; } }
+    h += `<text x="846" y="${y + 4}" text-anchor="end" font-size="10" fill="${css("--muted")}">${l === 0 ? "16 bit" : (16 + l) + " bit"}</text>`;
+    cnt /= 2;
+  }
+  $("#atSvg").innerHTML = h;
+  $("#atTxt").innerHTML = `PC = ${pc} products${P > pc ? `, padded with ${P - pc} zero input${P - pc > 1 ? "s" : ""} (dashed) to ${P}` : ""}. ${lv} adder levels, output width 16 + ${lv} = <b>${16 + lv} bits</b>. v1 had six hand-written levels, so only PC = 64 worked. The tree is now generated from PC and tested at PC = 3, 8, 16, 20, 32 and 64.`;
+}
+let RQ = [];
+function rqNew() { RQ = Array.from({ length: 4 }, () => ({ acc: rnd(-3000, 9000), scale: rnd(20, 90), bias: rnd(-20, 30) })); drawRq(); }
+function drawRq() {
+  const masked = segVal("rqM") === "1", relu = segVal("rqR") === "1", sh = +$("#rqSh").value, shE = masked ? Math.max(sh - N_LFSR, 0) : sh;
+  $("#rqShV").textContent = `shift ${sh}${masked ? ` → effective ${shE}` : ""}`;
+  const row = (q, s) => { const pre = q.acc * q.scale + q.bias * 2 ** s; let v = Math.max(-128, Math.min(127, Math.floor(pre / 2 ** s))); if (relu) v = Math.max(0, v); return v; };
+  $("#rqOut").innerHTML = `<table><tr><th>Filter</th><th>acc (window sum)</th><th>scale (per filter)</th><th>bias (per filter)</th><th>v = (acc·scale + bias·2^sh) &gt;&gt; sh</th>${masked ? "<th>without rescale</th>" : ""}</tr>` + RQ.map((q, i) => `<tr><td>${i}</td><td class="mono">${fmt(q.acc)}</td><td class="mono">${q.scale}</td><td class="mono">${q.bias}</td><td class="mono"><b>${row(q, shE)}</b></td>${masked ? `<td class="mono">${row(q, sh)}</td>` : ""}</tr>`).join("") + `</table>
+  <p class="small">${masked ? "Because the input was masked with keep = 0.5, the shift is one smaller, so each result is about twice as big. That is inverted dropout (×1/keep) with no extra multiplier. The host must keep shift ≥ N_LFSR on such layers." : "Each filter has its own scale and bias from the scale/bias memory. Before v2 the whole layer shared one scale and one bias, which cannot represent folded batch norm."} Results saturate at −128..127.</p>`;
+}
+
+/* ---- Stage 4: residual block ---- */
+const RB = [
+  ["Block input arrives", "The 50×50×32 output of the strips is streamed in from DRAM into a bank: 2,500 pixels × 2 channel tiles = 5,000 beats (5,002 cycles).", ["inp"], ["a0"]],
+  ["L11 shortcut writes the SC buffer", "The 1×1 stride-2 shortcut reads the bank and writes its 25×25×32 output into the SC buffer, beat by beat, in (f_tile, h, w) order: 1,250 beats. sc_write = 1, egress = 0, so nothing goes to the host.", ["inp", "l11", "sc"], ["a1", "a2"]],
+  ["L12 reuses the same bank", "The 3×3 stride-2 branch has reuse = 1. The controller skips S_INGRESS and does not flip Ping/Pong, so it reads the same input again. Load time: 0 cycles. Its output goes out on egress.", ["inp", "l12", "host"], ["a3", "a4"]],
+  ["Round trip through the host", "L12's output must come back in as L13's input: 1,250 beats out and 1,252 cycles of ingress back in. <b>This is the remaining DRAM round trip, until AXI exists.</b>", ["host", "l13"], ["a5"]],
+  ["L13 adds the shortcut back", "As each output beat k of the 3×3 stride-1 conv leaves Stage 3, the SC buffer presents beat k (first-word fall-through) and Stage 4 adds them with saturation. Same size, same order, so they line up exactly.", ["l13", "sc", "out"], ["a6", "a7"]]
+];
+let RBi = 0;
+function drawRb() {
+  const [t, txt, bx, ar] = RB[RBi], C = k => css(k);
+  const B = (id, x, y, w, h, a, b, col) => `<g opacity="${bx.includes(id) ? 1 : .3}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="9" fill="${C(col + "-bg")}" stroke="${C(col)}" stroke-width="${bx.includes(id) ? 3 : 1.5}"/><text x="${x + w / 2}" y="${y + h / 2 - 3}" text-anchor="middle" font-size="12.5" font-weight="700" fill="${C("--ink")}">${a}</text><text x="${x + w / 2}" y="${y + h / 2 + 13}" text-anchor="middle" font-size="10.5" fill="${C("--muted")}">${b}</text></g>`;
+  const A = (id, d) => `<path d="${d}" fill="none" stroke="${ar.includes(id) ? C("--accent") : C("--line")}" stroke-width="${ar.includes(id) ? 3 : 1.5}" class="${ar.includes(id) ? "flow" : ""}" marker-end="url(#rb${ar.includes(id) ? 1 : 0})"/>`;
+  $("#rbSvg").innerHTML = `<defs><marker id="rb1" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="${C("--accent")}"/></marker><marker id="rb0" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="${C("--line")}"/></marker></defs>
+  ${B("inp", 10, 95, 150, 60, "Input bank", "50×50×32", "--mem")}
+  ${B("l11", 220, 20, 160, 56, "L11 shortcut", "1×1, stride 2", "--cmp")}
+  ${B("l12", 220, 175, 160, 56, "L12 branch", "3×3/2, reuse, ReLU", "--cmp")}
+  ${B("sc", 440, 20, 150, 56, "SC buffer", "1,250 beats", "--cache")}
+  ${B("host", 440, 175, 150, 56, "Host / DRAM", "egress → ingress", "--mem")}
+  ${B("l13", 650, 100, 120, 60, "L13 + add", "3×3/1", "--cmp")}
+  ${B("out", 790, 110, 60, 40, "out", "25×25×32", "--ok")}
+  ${A("a0", "M0,125 L8,125")}${A("a1", "M160,115 L218,50")}${A("a2", "M380,48 L438,48")}${A("a3", "M160,135 L218,203")}${A("a4", "M380,203 L438,203")}${A("a5", "M590,203 L700,203 L700,162")}${A("a6", "M590,48 L700,48 L700,98")}${A("a7", "M770,130 L788,130")}`;
+  $("#rbPos").textContent = `${RBi + 1} / ${RB.length}: ${t}`; $("#rbTxt").innerHTML = txt;
+}
+/* ---- Stage 4: pooling ---- */
+const PLW = 8, PLH = 4; let PLv = [], PLi = -1, plT = null;
+function plNew() { PLv = Array.from({ length: PLW * PLH }, () => rnd(0, 40)); PLi = -1; drawPl(); }
+function plState(upto) {
+  const max = segVal("plM") === "max"; let held = null; const lb = Array(PLW / 2).fill(null), out = Array(PLW * PLH / 4).fill(null); let ev = "";
+  for (let p = 0; p <= upto; p++) {
+    const r = Math.floor(p / PLW), c = p % PLW, v = PLv[p];
+    if (c % 2 === 0) { held = v; ev = `col ${c} is even: hold ${v}.`; continue; }
+    const pair = max ? Math.max(held, v) : held + v;
+    if (r % 2 === 0) { lb[c >> 1] = pair; ev = `col ${c} is odd, row ${r} is even: pair (${held}, ${v}) → ${pair}, written to line buffer[${c >> 1}].`; }
+    else { const o = max ? Math.max(lb[c >> 1], pair) : Math.floor((lb[c >> 1] + pair) / 4); out[(r >> 1) * (PLW / 2) + (c >> 1)] = o; ev = `col ${c} odd, row ${r} odd: pair (${held}, ${v}) → ${pair}, combined with line buffer[${c >> 1}] = ${lb[c >> 1]} → emit <b>${o}</b>${max ? "" : " (sum ÷ 4, floor)"}.`; }
+  }
+  return { held, lb, out, ev };
+}
+function drawPl() {
+  const S = plState(PLi), cs = 40; let h = `<text x="10" y="14" font-size="11" fill="${css("--muted")}">input raster stream (w fastest), ${PLH}×${PLW}</text>`;
+  PLv.forEach((v, p) => { const r = Math.floor(p / PLW), c = p % PLW, cur = p === PLi, done = p < PLi; h += `<rect x="${10 + c * cs}" y="${22 + r * cs}" width="${cs - 4}" height="${cs - 4}" rx="5" fill="${cur ? css("--accent") : done ? css("--soft") : css("--mem-bg")}" stroke="${css("--mem")}" opacity="${done ? .5 : 1}"/><text x="${10 + c * cs + 18}" y="${22 + r * cs + 23}" text-anchor="middle" font-size="12" fill="${cur ? "#fff" : css("--ink")}">${v}</text>`; });
+  for (let i = 0; i < 8; i++) h += `<rect x="${10 + (i % 4) * 2 * cs}" y="${22 + Math.floor(i / 4) * 2 * cs}" width="${2 * cs - 4}" height="${2 * cs - 4}" fill="none" stroke="${css("--cmp")}" stroke-dasharray="4 3" rx="6"/>`;
+  h += `<text x="360" y="14" font-size="11" fill="${css("--muted")}">held register</text><rect x="360" y="22" width="60" height="36" rx="5" fill="${css("--ctl-bg")}" stroke="${css("--ctl")}"/><text x="390" y="45" text-anchor="middle" font-size="13" fill="${css("--ink")}">${S.held ?? "—"}</text>`;
+  h += `<text x="450" y="14" font-size="11" fill="${css("--muted")}">line buffer (W/2 = ${PLW / 2} entries, one row)</text>`;
+  S.lb.forEach((v, i) => h += `<rect x="${450 + i * 64}" y="22" width="58" height="36" rx="5" fill="${css("--cache-bg")}" stroke="${css("--cache")}"/><text x="${479 + i * 64}" y="45" text-anchor="middle" font-size="13" fill="${css("--ink")}">${v ?? "—"}</text>`);
+  h += `<text x="450" y="94" font-size="11" fill="${css("--muted")}">pooled output stream (${PLH / 2}×${PLW / 2})</text>`;
+  S.out.forEach((v, i) => { const r = Math.floor(i / (PLW / 2)), c = i % (PLW / 2); h += `<rect x="${450 + c * 64}" y="${102 + r * 46}" width="58" height="40" rx="5" fill="${v === null ? css("--soft") : css("--ok-bg")}" stroke="${css("--ok")}"/><text x="${479 + c * 64}" y="${127 + r * 46}" text-anchor="middle" font-size="14" font-weight="700" fill="${css("--ink")}">${v ?? ""}</text>`; });
+  $("#plSvg").innerHTML = h; $("#plPos").textContent = `pixel ${PLi + 1} / ${PLv.length}`;
+  $("#plTxt").innerHTML = (PLi < 0 ? "Press Next pixel. " : S.ev + " ") + "Only one row of half-width storage is needed, so any even width works (DroNet's layer 1 is 100 wide). v1 grouped 4 pixels of one row, which is a real 2×2 only on maps 2 pixels wide (D8).";
+}
+/* ---- Stage 4: dropout per tile ---- */
+let DT = [];
+function dtNew() { DT = Array.from({ length: 8 }, () => Array.from({ length: 16 }, () => Math.random() < .5 ? 1 : 0)); drawDt(); }
+function drawDt() {
+  const t = +$("#dtT").value; $("#dtTV").textContent = `tile ${t}: filters ${t * 16}–${t * 16 + 15}`;
+  const vals = Array.from({ length: 16 }, (_, i) => ((t * 7 + i * 13) % 37) + 1);
+  $("#dtOut").innerHTML = DT.map((w, i) => `<div class="row" style="gap:6px;margin:2px 0;opacity:${i === t ? 1 : .45}"><span class="small mono" style="width:120px">${i === t ? "▶ " : ""}word ${i} → tile ${i}</span><div class="bits">${w.map(b => `<span class="${b ? "one" : "zero"}">${b}</span>`).join("")}</div></div>`).join("") +
+    `<table style="margin-top:8px"><tr><th>filter</th>${vals.map((_, i) => `<th>${t * 16 + i}</th>`).join("")}</tr><tr><td class="small">Y (pre-mask → IC)</td>${vals.map(v => `<td class="mono">${v}</td>`).join("")}</tr><tr><td class="small"><b>O = Y ⊙ M</b></td>${vals.map((v, i) => `<td class="mono"><b>${v * DT[t][i]}</b></td>`).join("")}</tr></table>
+    <p class="small">tile_pixels = 7×7 = 49. On the first of those 49 pixels, mask_load pops word ${t} and it is held for the whole tile. The next layer (L20) has its input masked, so its requant uses shift − 1 to scale kept values ×2.</p>`;
+}
+/* ---- Stage 5 flags ---- */
+function renderS5() {
+  const b = $("#s5flags"); if (!b) return; const f = flagsOf(SC.l, SC.s);
+  b.innerHTML = `<p class="small">N = 20, B = 1, det = N − B = 19. Selected: layer ${SC.l}, sample ${SC.s}.</p>` + [["ic_write_en", f.ic_write, "sample 1 and layer 19"], ["bypass_feature_extractor", f.bypass, "sample > 1 and layer ≤ 19"], ["ic_read_en", f.ic_read, "sample > 1 and layer 20"], ["mcd_en", f.mcd, "layers det..N−1 = layer 19"]].map(([n, on, r]) => `<div class="flag"><span><b>${n}</b> <span class="small">on when ${r}</span></span><span class="led ${on ? "on" : ""}"></span></div>`).join("");
+}
+/* ---- Control: descriptor ---- */
+const DESC = [
+  ["H_in", 0, 16, "Input height (strip height for L1–L10)", d => d.Hin], ["W_in", 16, 16, "Input width", d => d.Win], ["H_out", 32, 16, "Conv output height, before pooling. Written by the host", d => d.Hout], ["W_out", 48, 16, "Conv output width, before pooling", d => d.Wout],
+  ["C_tiles", 64, 10, "Input channels ÷ PC, rounded up", d => d.ct], ["F_tiles", 74, 10, "Output filters ÷ PF, rounded up. Drives the outermost loop", d => d.ft],
+  ["KH", 84, 4, "Kernel height (1–7)", d => d.K], ["KW", 88, 4, "Kernel width", d => d.K], ["stride", 92, 3, "Stride (1–4)", d => d.s],
+  ["pad_t", 95, 3, "Top padding (used by the address generator)", d => d.pad[0]], ["pad_b", 98, 3, "Bottom padding (information only; the range check handles it)", d => d.pad[1]], ["pad_l", 101, 3, "Left padding (used)", d => d.pad[2]], ["pad_r", 104, 3, "Right padding (information only)", d => d.pad[3]],
+  ["w_base", 107, 16, "Start address of this layer's weights in the weight memory", d => d.w_base], ["b_base", 123, 16, "Start of this layer's scale/bias entries (multiple of PF)", d => d.b_base], ["shift", 139, 5, "Requant shift (reduced by N_LFSR if the input was masked)", d => d.shift],
+  ["relu_in", 144, 1, "Force negative input bytes to 0 on the read path", d => d.relu_in], ["relu_out", 145, 1, "ReLU after requant", d => d.relu_out], ["pool", 146, 2, "00 bypass, 01 max, 10 avg", d => d.pool === "max" ? "01" : "00"],
+  ["sc_write", 148, 1, "Write output into the SC buffer", d => d.sc_write], ["sc_add", 149, 1, "Add the SC buffer onto the output", d => d.sc_add], ["reuse", 150, 1, "Read the same input bank, no ingress", d => d.reuse], ["egress", 151, 1, "Send output to the host", d => d.egress], ["prefetch", 152, 1, "Input may load during the previous layer", d => d.prefetch], ["unused", 153, 7, "Spare bits", () => "—"]
+];
+let DSsel = 0;
+function drawDs() {
+  const d = LAYERS[+$("#dsL").value - 1], sc = 820 / 160, cols = [css("--mem"), css("--cmp"), css("--ctl"), css("--cache"), css("--ok"), css("--warn")];
+  let h = "";
+  DESC.forEach((f, i) => { const x = 20 + (160 - f[1] - f[2]) * sc, w = f[2] * sc; h += `<g style="cursor:pointer" data-i="${i}"><rect x="${x}" y="20" width="${w - 1}" height="40" fill="${cols[i % 6]}" opacity="${i === DSsel ? 1 : .45}" stroke="${i === DSsel ? css("--ink") : "none"}" stroke-width="2"/>${w > 26 ? `<text x="${x + w / 2}" y="44" text-anchor="middle" font-size="${w > 50 ? 11 : 9}" fill="#fff">${f[0]}</text>` : ""}</g>`; });
+  h += `<text x="20" y="14" font-size="10" fill="${css("--muted")}">bit 159</text><text x="840" y="14" text-anchor="end" font-size="10" fill="${css("--muted")}">bit 0</text><text x="20" y="80" font-size="11" fill="${css("--muted")}">Narrow fields on the left are the 1-bit flags. Click any segment.</text>`;
+  $("#dsSvg").innerHTML = h;
+  $$("#dsSvg g").forEach(g => g.onclick = () => { DSsel = +g.dataset.i; drawDs(); });
+  const f = DESC[DSsel];
+  $("#dsInfo").innerHTML = `<b>${f[0]}</b> · bits ${f[1] + f[2] - 1}:${f[1]} (${f[2]} bit${f[2] > 1 ? "s" : ""}). ${f[3]}. For L${d.id}: <b class="mono">${f[4](d)}</b>.${f[0] === "w_base" || f[0] === "b_base" ? " (Base addresses here are worked out by packing the layers in order; the golden script's exact bases may differ.)" : ""}<div class="row" style="margin-top:8px;gap:4px">${DESC.slice(0, -1).map(x => `<span class="pill">${x[0]} = ${x[4](d)}</span>`).join("")}</div>`;
+}
+
+/* ---------------- DroNet table ---------------- */
+function buildDn() {
+  const maxC = 56000, fl = d => ["reuse", "prefetch", "sc_write", "sc_add", "relu_in", "relu_out", "egress"].filter(k => d[k]).concat(d.pool !== "none" ? ["pool"] : []);
+  $("#dnTable").innerHTML = `<tr><th>L</th><th>Layer</th><th>In → out</th><th>K/s</th><th>pad t,b,l,r</th><th>ct/ft</th><th>Flags</th><th style="min-width:220px">Cycles (sample 1)</th></tr>` + LAYERS.map(d => {
+    const c = d.cyc, ing = c.ing, comp = c.comp, hid = c.hid;
+    return `<tr data-l="${d.id}" style="cursor:pointer"><td><b>${d.id}</b></td><td>${d.name}${d.id === DET ? ' <span class="tag t-cache">N−B</span>' : ""}${d.id === NL ? ' <span class="tag t-ctl">Bayesian</span>' : ""}</td><td class="mono small">${d.Hin}×${d.Win}×${d.C} → ${d.poolH}×${d.poolW}×${d.F}</td><td class="mono">${d.K}/${d.s}</td><td class="mono small">${d.pad.join(",")}</td><td class="mono">${d.ct}/${d.ft}</td><td>${fl(d).map(x => `<span class="tag ${x === "reuse" || x === "sc_write" || x === "sc_add" ? "t-cache" : x === "prefetch" ? "t-ok" : "t-mem"}" style="margin:1px">${x}</span>`).join("")}</td>
+    <td><div class="bar" style="height:14px;display:flex"><div style="width:${comp / maxC * 100}%;background:var(--cmp)"></div><div style="width:${Math.max(ing > 2 ? .4 : 0, ing / maxC * 100)}%;background:var(--mem)"></div><div style="width:${hid / maxC * 100}%;background:var(--ok);opacity:.6"></div></div><span class="small mono">${fmt(comp)} compute · ${fmt(ing)} load${hid ? ` · hides next strip's ${fmt(hid)}-cycle load` : ""}</span></td></tr>`;
+  }).join("") + `<tr><td></td><td colspan="7" class="small">Samples 2–4: only L20 runs, each 396 load (IC replay) + 405 compute. Every layer has 2 stall cycles. Total 646,245 cycles.</td></tr>`;
+  $$("#dnTable tr[data-l]").forEach(r => r.onclick = () => { selectLayer(+r.dataset.l, 1); $("#explorer").scrollIntoView({ behavior: "smooth" }); });
+}
+/* ---------------- MC grid ---------------- */
+function drawMc() {
+  const B = +segVal("mcB"), S = +segVal("mcS"), det = NL - B, g = $("#mcGrid");
+  g.style.gridTemplateColumns = `70px repeat(${NL}, minmax(0,1fr))`;
+  let h = `<div></div>` + LAYERS.map(d => `<div class="small" style="text-align:center;font-size:10px">L${d.id}</div>`).join(""); let runs = 0, dram = 0, rep = 0;
+  for (let s = 1; s <= S; s++) { h += `<div class="small" style="align-self:center">s = ${s}</div>`; LAYERS.forEach(d => { let cls; if (s > 1 && d.id <= det) cls = "c-skip"; else if (s > 1 && d.id === det + 1) { cls = "c-replay"; runs++; rep++; } else if (d.reuse) { cls = "c-reuse"; runs++; } else { cls = "c-dram"; runs++; dram++; } h += `<div class="c ${cls}" style="height:20px" title="L${d.id}, sample ${s}"></div>`; }); }
+  g.innerHTML = h;
+  $("#mcStats").innerHTML = `<div class="card"><div class="k">Layer runs</div><div class="big">${runs}</div><div class="small">(N−B) + B·S = ${det} + ${B}·${S}. Without the IC: N·S = ${NL * S}.</div></div><div class="card"><div class="k">Inputs from DRAM</div><div class="big">${dram}</div><div class="small">Reused-bank layers (L12, L15, L18) load nothing.</div></div><div class="card"><div class="k">IC replays</div><div class="big">${rep}</div><div class="small">One per sample after the first, each with fresh masks.</div></div>`;
+}
+
+/* ---------------- Changes ---------------- */
+const CH = [
+  ["D2", "Stage 1", "Kernel size, stride, padding", "Only 1×1 kernels at stride 1, no padding; output size equalled input size.", "Kernels 1×1 to 7×7, stride 1 to 4, separate padding per side, output size from the table. Padding taps are fed as zero.", "8 address patterns vs Python, 4,222 reads exact; every system test.", [1, 0]],
+  ["D1", "Stage 1", "More filters than the engine has", "At most PF filters per layer.", "A filter-tile loop re-reads the same input for each group of PF filters, with that group's weights. No reload.", "DroNet layers with 2 to 8 filter tiles, exact.", [1, 1]],
+  ["L5", "Stage 1", "Input buffer too small", "1,024 rows, so the 200×200 input could not fit.", "Buffer depth is a parameter (8,192 in the test), and big layers are split into row strips. A strip is a table entry with its own height and padding.", "40×40 run with 5 strips and the full 200×200 run with 10 strips, both exact.", [1, 2]],
+  ["L1", "Stage 1", "Weight memories did not fit an FPGA", "4,096 single-byte FIFOs with weights going round in a loop.", "One addressable weight memory of PF banks, each PC bytes wide. Maps onto normal block RAM.", "Checked at PC = PF = 16 and 64, including writes during reads.", [1, 1]],
+  ["L7", "Stage 1", "Weights sent again every sample", "The host re-sent weights for every layer and every MC sample (91 % of traffic).", "Weights stay resident, loaded once per run. MC samples reuse them.", "All system tests load weights once.", [1, 1]],
+  ["D6", "Stage 1", "Loading never overlapped compute", "Load, then compute, then drain, strictly in order.", "The host can write later layers' weights while earlier ones compute (wready per layer). The next strip loads into the free bank during compute. Per-layer cycle counters.", "40×40 strip run: 19,588 weight words written during compute; strips 2–5 waited 1 cycle instead of 362. Full run: about 4,600 cycles hidden per strip.", [1, 3]],
+  ["D4", "Stage 3", "Adder tree only for 64 channels", "Six fixed levels, so only PC = 64 worked.", "Works for any PC, padded to the next power of two. Widths worked out from PC.", "PC = 3, 8, 16, 20, 32, 64 with random and extreme values. Still builds at PC = PF = 64.", [3, 0]],
+  ["D13", "Stage 3", "No 1/keep rescale after dropout", "A dropped-out input was never scaled up.", "A layer whose input was masked uses shift − N_LFSR, doubling it at keep 0.5. No extra hardware. Host keeps shift ≥ N_LFSR.", "Every system test (the golden model uses the same rule).", [3, 1]],
+  ["+1", "Stage 3", "Per-filter scale and bias", "One scale and one bias for the whole layer.", "One {scale, bias} per filter in the scale/bias memory, so folded batch norm fits.", "Stage 3 unit test and all system tests.", [3, 1]],
+  ["D8", "Stage 4", "Pooling wrong on wide maps", "Grouped 4 pixels in a row; correct only on 2-wide maps.", "Real 2×2 stride-2 max and average pooling using a one-row line buffer. Any even width.", "6×100 map with random gaps, 150 outputs per mode; DroNet layer 1 (100 wide) exact.", [4, 1]],
+  ["D7", "Stage 4", "Shortcut needed the host", "The host drove the shortcut pixel by pixel through a port.", "On-chip SC buffer. The shortcut layer writes it; the block's last layer adds it back. Port removed; overflow flag added.", "4 SC buffer cases, plus 3 residual blocks in the mini and full runs.", [4, 0]],
+  ["+3", "Stage 4", "One mask per filter tile", "One mask word per layer.", "Each group of PF filters gets its own fresh mask word per sample, in normal compute and in IC replay. Keeps dropout filter-wise as in the paper.", "System tests with up to 8 tiles per masked layer.", [4, 2]],
+  ["D14", "Stage 2", "First random bits repeated the seed", "The first 128 mask bits were just the seed.", "128 warm-up steps after reset or a new seed; a new seed clears old masks; sampler_ready shows when masks are ready.", "77 masks vs a separate reference model, exact.", [2, -1]],
+  ["+2", "Control", "Layer descriptor table", "Every layer setting was a live input pin the host had to change at the right moment, even during MC replay.", "A 64-entry × 160-bit table that the controller reads by itself.", "Parameter memory unit test and all system tests.", [6, -1]]
+];
+function renderCh() {
+  const f = segVal("chFilter");
+  $("#chGrid").innerHTML = CH.filter(c => f === "all" || c[1] === f).map((c, i) => `<div class="card"><div class="row" style="justify-content:space-between"><b>${c[0].startsWith("+") ? "New" : c[0]} · ${c[2]}</b><span class="tag t-mem">${c[1]}</span></div>
+   <div class="grid g2" style="gap:8px;margin-top:8px"><div class="callout bad" style="margin:0;font-size:13px"><b>Before (v1)</b><br>${c[3]}</div><div class="callout ok" style="margin:0;font-size:13px"><b>Now (v2)</b><br>${c[4]}</div></div>
+   <p class="small" style="margin-top:8px"><b>Tested:</b> ${c[5]}</p><button class="small" data-see="${CH.indexOf(c)}">See it working ▸</button></div>`).join("");
+  $$("#chGrid [data-see]").forEach(b => b.onclick = () => { const [st, si] = CH[+b.dataset.see][6]; openStage(st); if (si >= 0) { const sid = { 1: "s1sub", 3: "s3sub", 4: "s4sub" }[st]; if (sid) $(`#${sid} button[data-i="${si}"]`).click(); } $("#stagesHead").scrollIntoView({ behavior: "smooth" }); });
+}
+const COMMITS = [["c3562f8", "0", "One-command test runner; baseline 8/8 testbenches pass"], ["6b18bcb", "1", "LFSR warm-up (D14), generic adder tree (D4), dropout rescale in the requantizer (D13)"], ["43d9f5b", "2", "Weight memory, per-filter scale/bias memory, layer descriptor table"], ["5003551", "3", "New address generator (padding, stride, filter tiles), (c,h,w) ingress order, table-driven top level, golden model, conv-net system test"], ["55d10b8", "4", "Raster 2×2 pooling, SC buffer, one dropout mask per filter tile (D7, D8)"], ["72b5fcb", "5", "Weights-ready handshake, next-layer prefetch, per-layer cycle counters"], ["f2b9771", "6", "Full DroNet and UAMH system tests, DroNet benchmark, documentation"]];
+const TESTS = [["stage1", "Data buffer vs 8 golden address patterns (kernels 1–7, stride 1–4, padding, strips, tiles). 4,222 reads exact."], ["adder", "Generic adder tree at PC = 3/8/16/20/32/64, random and corner values."], ["params", "Weight memory (16 and 64), scale/bias memory, descriptor table."], ["stage2", "128-cycle warm-up, 77 words vs a reference, back-pressure, reseed flush, keep rate."], ["stage3", "PE windows, ReLU, bypass, per-filter scale/bias."], ["stage4", "SC add with saturation, 2×2 max/avg, filter-wise dropout, raster pool of a 6×100 map with gaps."], ["scbuf", "SC buffer order with gaps, rewind, restart, overflow."], ["stage5", "IC caching and replay, reduction, second inference."], ["convnet", "5-layer conv net, 20×20, S = 4. 404 beats and mean/var exact (~9.4k cycles)."], ["convnet_uamh", "Conv net with UMPS + U-Tagging + early exit."], ["mini", "Mini-DroNet 40×40, 11 layers, B = 1, S = 4. 440 beats exact (~30k cycles)."], ["mini_strips", "L1 in 5 strips, prefetched, weights streamed during compute, perf counters."], ["uamh_spill", "16-line IC for 32 cached lines: 16 spilled and returned in order every sample."], ["uamh_spill_umps", "Same with UMPS: 16 lines in 248 B."], ["uamh_ee", "S = 16, early exit at ε = 300: exits after 6 of 16 samples."], ["uamh_all", "UMPS + U-Tagging + early exit together."], ["full (slow)", "DroNet 200×200, L1 in 10 strips, perf counters. PASS in 530 s."]];
+
+/* ---------------- Compare ---------------- */
+const CMP2 = [
+  ["ok", "Overall engine", "Fig. 4", "Smart buffers, processing engine, functional engine, dropout engine, Bernoulli sampler; one engine reused per layer.", "Same five-part structure, driven by the descriptor table."],
+  ["ok", "PC/PF parallelism and adder tree", "III-A2", "PC multipliers per PU, log2(PC) adder tree, PF PUs.", "Same, now generic in PC (D4 fixed)."],
+  ["ok", "Algorithm 1 loop order", "III-A4", "Loops over filter tiles, output pixels, kernel and channel tiles.", "Same order, now including the filter-tile loop (D1 fixed), stride and padding (D2 fixed)."],
+  ["ok", "Filter-wise dropout masks", "Eq. 2", "O = Y ⊙ M, one bit per output filter.", "Same, with one mask word per filter tile so it stays filter-wise beyond PF filters."],
+  ["ok", "Background LFSR sampling", "Fig. 5, IV-A", "LFSR-based Bernoulli sampler running ahead of compute.", "Same, plus a 128-step warm-up."],
+  ["ok", "Partial Bayesian + IC", "IV-B", "Cache layer N−B on chip, replay for samples 2..S.", "Same, verified on DroNet with B = 1."],
+  ["ok", "On-chip shortcut buffer", "Fig. 9", "SC/Pool buffer caches the block input for the shortcut.", "On-chip SC buffer (D7 fixed)."],
+  ["ok", "Double buffering, weight reuse", "Fig. 8, III-A2", "Next input loads during compute; weights reused.", "Ping/Pong with prefetch (D6 partly fixed); weights resident across samples (L7 fixed)."],
+  ["purpose", "Pooling buffer", "III-B3", "Pooling shares the SC/Pool buffer.", "A small line buffer inside the functional engine. Same result, simpler."],
+  ["purpose", "Dropout rescale", "II", "Standard MC dropout scaling.", "Folded into the requantizer as shift − N_LFSR."],
+  ["purpose", "LFSR warm-up", "Fig. 5", "Not described.", "128 steps discarded after each seed so the first masks are random."],
+  ["purpose", "Per-filter scale and bias", "VI-A", "8-bit linear quantization with BN folded.", "Explicit {scale, bias} per filter in a memory."],
+  ["purpose", "UAMH extensions", "—", "Not in the paper.", "UMPS, U-Tagging and early exit, off by default."],
+  ["dev", "Vector parallelism PV", "III-A4", "PV pixels per cycle with a crossbar.", "PV = 1 only."],
+  ["dev", "DSP packing", "VI-A", "Two INT8 multiplies per DSP.", "Not done."],
+  ["dev", "3D convolution", "VI", "C3D, R3D18 supported.", "Removed."],
+  ["dev", "Implementation", "VI-A, Table II", "Arria 10 at 225 MHz with a resource table.", "Never synthesized. No FPGA numbers yet."]
+];
+function renderCmp() {
+  const f = segVal("cmpFilter"), tag = s => s === "ok" ? `<span class="tag t-ok">Same</span>` : s === "purpose" ? `<span class="tag t-warn">On purpose</span>` : `<span class="tag t-bad">Not yet</span>`;
+  let h = `<div class="hd">#</div><div class="hd">Base paper (Fan et al.)</div><div class="hd">Our v2 implementation</div><div class="hd">Status</div>`;
+  CMP2.forEach((r, i) => { if (f !== "all" && r[0] !== f) return; h += `<div class="small">${i + 1}</div><div><span class="area">${r[1]}</span><span class="small">${r[2]}</span><br>${r[3]}</div><div style="${r[0] === "dev" ? "background:var(--bad-bg)" : r[0] === "purpose" ? "background:var(--warn-bg)" : ""}">${r[4]}</div><div>${tag(r[0])}</div>`; });
+  $("#cmpGrid").innerHTML = h;
+  const n = k => CMP2.filter(r => r[0] === k).length;
+  $("#cmpCount").textContent = `${n("ok")} same · ${n("purpose")} different on purpose · ${n("dev")} not yet like the paper`;
+  $("#cmpBar").innerHTML = [["ok", "--ok"], ["purpose", "--warn"], ["dev", "--bad"]].map(([k, c]) => `<div style="flex:${n(k)};background:var(${c})"></div>`).join("");
+}
+
+/* ---------------- Results ---------------- */
+function drawBenchFlow() {
+  const C = k => css(k), b = (x, y, w, h, t, s, col) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="9" fill="${C(col + "-bg")}" stroke="${C(col)}" stroke-width="2"/><text x="${x + w / 2}" y="${y + 22}" text-anchor="middle" font-size="13" font-weight="700" fill="${C("--ink")}">${t}</text>${s.map((l, i) => `<text x="${x + w / 2}" y="${y + 40 + i * 15}" text-anchor="middle" font-size="11" fill="${C("--muted")}">${l}</text>`).join("")}`;
+  const a = d => `<path d="${d}" fill="none" stroke="${C("--muted")}" stroke-width="2" marker-end="url(#bf)"/>`;
+  $("#benchFlow").innerHTML = `<defs><marker id="bf" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="${C("--muted")}"/></marker></defs>
+  ${b(10, 60, 190, 90, "dronet_golden.py", ["builds descriptors, weights,", "qparams, inputs and the", "expected outputs"], "--ctl")}${a("M200,85 L268,50")}${a("M200,125 L268,160")}
+  ${b(270, 10, 220, 80, "Hex images", ["descriptor, weight and", "input files for the testbench"], "--mem")}
+  ${b(270, 120, 220, 80, "Expected outputs", ["every layer's egress,", "mean and variance"], "--mem")}${a("M490,50 L548,85")}${a("M490,160 L688,130")}
+  ${b(550, 60, 130, 80, "tb_dronet_top", ["bcnn_top.v in Icarus", "220 MHz clock"], "--cmp")}${a("M680,100 L698,100")}
+  ${b(700, 50, 190, 100, "Compare", ["beat by beat, bit-exact", "+ cycles, traffic,", "per-layer counters"], "--ok")}`;
+}
+const UM = { cyc: ["Cycles", 31020, 30457, ""], runs: ["Layer runs", 26, 16, ""], samp: ["Samples run", 16, 6, "Early exit at ε = 300 stops after 6 of 16."], off: ["Off-chip beats", 2488, 2574, "Case 4 adds 16 spill writes + 80 spill returns because the IC is half size."], ic: ["IC bytes", 512, 248, "UMPS packs 16 lines into 248 B of a 256 B IC."] };
+let UMk = "cyc";
+function drawUm() {
+  $$("#metricSeg button").forEach(b => b.classList.toggle("on", b.dataset.v === UMk));
+  const m = UM[UMk], mx = Math.max(m[1], m[2]);
+  $("#metricChart").innerHTML = [["Case 3 baseline", m[1], "--mem"], ["Case 4 UAMH", m[2], "--ok"]].map(r => `<div class="barrow"><span>${r[0]}</span><div class="bar"><i style="width:${r[1] / mx * 100}%;background:var(${r[2]})"></i></div><span class="mono">${fmt(r[1])}</span></div>`).join("");
+  $("#metricNote").textContent = m[3] || (UMk === "cyc" ? "141.0 µs vs 138.4 µs: 1.018× faster." : "Layer runs: 10 + 16 vs 10 + 6.");
+}
+function drawCyc() {
+  let comp = 0, ing = 0, hid = 0; LAYERS.forEach(d => { comp += d.cyc.comp; ing += d.cyc.ing; hid += d.cyc.hid; }); comp += 3 * 405; ing += 3 * 396;
+  const tot = 646245, rows = [["Compute + drain", comp, "--cmp"], ["Exposed ingress", ing, "--mem"], ["Stall", 46, "--bad"], ["Hidden by prefetch (not counted)", hid, "--ok"]];
+  $("#cycSplit").innerHTML = rows.map(r => `<div class="barrow"><span class="small">${r[0]}</span><div class="bar"><i style="width:${Math.max(.3, r[1] / tot * 100)}%;background:var(${r[2]})"></i></div><span class="mono small">${fmt(r[1])}</span></div>`).join("");
+}
+
+/* ---------------- Limitations ---------------- */
+const LSTAT = [["L1 weight FIFOs don't fit", "fixed", "Replaced by a banked weight memory. Resource use still unmeasured."], ["L2 too many multipliers", "open", "PC × PF multipliers: 256 at the tested 16 × 16, 4,096 at the package default 64 × 64. No synthesis yet."], ["L3 timing", "open", "No timing report yet."], ["L4 only 1×1 networks", "fixed", "Filter tiles, kernels 1–7, stride 1–4, padding and real pooling. PV still 1."], ["L5 buffer too small", "fixed", "Depth is a parameter; strips for big maps."], ["L6 no load/compute overlap", "partly", "Prefetch works only for the layer-1 strips. Weights can stream during compute."], ["L7 weights re-sent every sample", "fixed", "Weights are resident."], ["L8 fixed drain", "open", "PIPE_DRAIN fixed at 11 cycles."], ["L9 one scale per layer", "partly", "Per-filter scale and bias now. Requant still floors."], ["L10 uncertainty metric", "open", "Still integer mean and variance of INT8 outputs."], ["L11 no rescale, keep 1/2^n", "partly", "Rescale added (shift − N_LFSR). Keep is still limited to 1/2^n."], ["L12 randomness", "partly", "Warm-up fixes the seed echo. LFSRs are still seeded seed XOR i."], ["L13 early-exit threshold", "open", "Needed ε = 300 on random weights; still workload-specific."], ["L17 interface", "partly", "Shortcut port removed, weights can load during compute. Still no AXI."], ["L19 verification", "fixed", "17 tests, including the full 200×200 DroNet."]];
+const LREM = ["<b>No AXI master</b>: layer outputs go to the host and back as the next layer's input.", "Prefetch helps only the layer-1 strips, because every other layer's input is the previous layer's output.", "IC replay needs PF × PV = PC.", "Without U-Tagging, the IC must hold the whole cached map.", "The wait for masks is capped at 64 words (the FIFO depth).", "A layer's input must fit the buffer depth; bigger layers need strips.", "Pooling is 2×2 only, and there is one SC buffer.", "With B = 1 early exit saves little (1.8 %); the main UAMH gain is a halved IC.", "No synthesis: 220 MHz is the testbench clock only. No resource, timing or power numbers."];
+
+/* ---------------- Glossary ---------------- */
+const GLOSS = [["Filter tile", "A group of PF = 16 output filters computed together. A layer with F filters runs F/16 tiles over the same input."], ["Channel tile", "A group of PC = 16 input channels: one beat. C_tiles = C/16."], ["Padding", "Imaginary zero pixels around the map so the kernel can be centred on edge pixels."], ["Stride", "How far the kernel jumps between output pixels. Stride 2 halves the map size."], ["Halo", "Extra input rows a strip needs from its neighbours because the kernel reaches past the strip edge."], ["Row strip", "A horizontal slice of a big input map, run as its own descriptor entry."], ["Descriptor", "One 160-bit table entry describing a layer: sizes, kernel, padding, tiles, memory bases, shift, flags."], ["reuse", "Flag: read the same input bank again with no loading. Used by the residual branch."], ["prefetch", "Flag: this layer's input may load into the free bank while the previous layer computes."], ["Ping/Pong", "The two input banks. One is read while the other can be filled."], ["SC buffer", "On-chip memory holding a residual block's shortcut until the block's last layer adds it."], ["Line buffer", "A one-row memory used by 2×2 pooling to hold the top row's pair results."], ["wready", "Per-layer flag that says this layer's weights are in the weight memory."], ["Golden model", "scripts/dronet_golden.py: a Python model with identical integer math, used as the bit-exact reference."], ["Inverted dropout", "Scaling kept values by 1/keep so the average stays the same. Here done by reducing the shift."], ["LFSR warm-up", "Running the random generator 128 steps after seeding before using its bits."], ["MC dropout", "Running the network S times with random filters off; the spread is the uncertainty."], ["N, B, det", "N layers, the last B are Bayesian, det = N − B is the last fixed layer (cached)."], ["IC", "Intermediate-layer cache: holds layer N−B's output for replay in samples 2..S."], ["Requantization", "Turning the 32-bit sum back into INT8: (acc·scale + bias·2^sh) >> sh, saturated."], ["Adder tree", "Adds PC products in pairs over log2(PC) levels."], ["Egress / ingress", "Data leaving the chip to the host / arriving from DRAM."], ["Beat", "One transfer of PC bytes (16 bytes in the tests): one pixel's channel tile."], ["AXI", "Standard bus to a memory controller. Not built yet, so the host moves layer outputs."], ["UMPS / U-Tagging / early exit", "The UAMH features: pack the IC in INT4 pairs, spill IC lines to DRAM, stop sampling when the variance settles."], ["FWFT", "First-word fall-through: a FIFO whose next word is visible before it is popped."]];
+function renderGloss() { const q = $("#glossQ").value.toLowerCase(); $("#glossList").innerHTML = GLOSS.filter(g => (g[0] + g[1]).toLowerCase().includes(q)).map(g => `<div><dt>${g[0]}</dt><dd>${g[1]}</dd></div>`).join(""); }
+
+/* ---------------- Init ---------------- */
+function init() {
+  drawOvNet(); drawFlow();
+  buildStages(); initExplorer();
+  initWalker();
+  $("#ftL").innerHTML = [1, 11, 12, 16, 19, 20].map(i => `<option value="${i}">L${i}: ${LAYERS[i - 1].name}</option>`).join(""); $("#ftL").value = 19; $("#ftL").onchange = drawFt; drawFt();
+  $("#stR").oninput = drawStrip; drawStrip(); drawOrd(); segInit("pfOn", drawPf); drawPf();
+  initLf(); segInit("atPC", drawAt); drawAt(); segInit("rqM", drawRq); segInit("rqR", drawRq); $("#rqSh").oninput = drawRq; $("#rqNew").onclick = rqNew; rqNew();
+  $("#rbNext").onclick = () => { RBi = (RBi + 1) % RB.length; drawRb(); }; $("#rbPrev").onclick = () => { RBi = (RBi - 1 + RB.length) % RB.length; drawRb(); }; drawRb();
+  segInit("plM", drawPl); $("#plNew").onclick = plNew; $("#plNext").onclick = () => { if (PLi < PLv.length - 1) PLi++; drawPl(); }; $("#plPrev").onclick = () => { if (PLi > -1) PLi--; drawPl(); };
+  $("#plPlay").onclick = () => { if (plT) { clearInterval(plT); plT = null; $("#plPlay").textContent = "▶ Play"; return; } if (PLi >= PLv.length - 1) PLi = -1; $("#plPlay").textContent = "⏸"; plT = setInterval(() => { if (PLi >= PLv.length - 1) { clearInterval(plT); plT = null; $("#plPlay").textContent = "▶ Play"; return; } PLi++; drawPl(); }, 450); }; plNew();
+  $("#dtNew").onclick = dtNew; $("#dtT").oninput = drawDt; dtNew();
+  $("#dsL").innerHTML = LAYERS.map(l => `<option value="${l.id}">L${l.id}: ${l.name}</option>`).join(""); $("#dsL").value = 12; $("#dsL").onchange = drawDs; drawDs();
+  buildDn(); segInit("mcB", drawMc); segInit("mcS", drawMc); drawMc();
+  segInit("chFilter", renderCh); renderCh();
+  $("#commits").innerHTML = `<table><tr><th>Commit</th><th>Step</th><th>What</th></tr>${COMMITS.map(c => `<tr><td class="mono">${c[0]}</td><td>${c[1]}</td><td>${c[2]}</td></tr>`).join("")}</table>`;
+  $("#tests").innerHTML = TESTS.map(t => `<div class="card" style="padding:10px 12px"><b class="mono">${t[0]}</b> <span class="tag t-ok">pass</span><div class="small">${t[1]}</div></div>`).join("");
+  segInit("cmpFilter", renderCmp); renderCmp();
+  drawBenchFlow(); drawCyc();
+  $("#metricSeg").innerHTML = Object.entries(UM).map(([k, m]) => `<button data-v="${k}">${m[0]}</button>`).join(""); $("#metricSeg").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { UMk = b.dataset.v; drawUm(); } }); drawUm();
+  $("#limStatus").innerHTML = LSTAT.map(l => `<div class="flag"><span><b>${l[0]}</b><br><span class="small">${l[2]}</span></span><span class="tag ${l[1] === "fixed" ? "t-ok" : l[1] === "partly" ? "t-warn" : "t-bad"}">${l[1]}</span></div>`).join("");
+  $("#limRemain").innerHTML = LREM.map(x => `<li style="margin-bottom:6px">${x}</li>`).join("");
+  $("#glossQ").addEventListener("input", renderGloss); renderGloss();
+  renderScenario();
+  const obs = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) $$("#nav a").forEach(a => a.classList.toggle("active", a.getAttribute("href") === "#" + e.target.id)); }), { rootMargin: "-40% 0px -55% 0px" });
+  $$("main section").forEach(s => obs.observe(s));
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => location.reload());
+}
+init();
+
+</script>
+</body>
+</html>
