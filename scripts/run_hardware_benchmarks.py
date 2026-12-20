@@ -1,187 +1,123 @@
 """
-Step 3 of the benchmarking suite: cycle-accurate hardware runs (Case 3 and Case 4).
+Cycle-accurate hardware benchmark on the DroNet workload (Case 3 and Case 4).
 
-  Case 3  Paper baseline: umps = utag = early exit = 0, IC sized for the cached map (16 lines, 1 KiB)
-  Case 4  Full UAMH:      UMPS + U-Tagging + early exit, IC halved (8 lines, 512 B)
+  Case 3  Paper baseline: UMPS = U-Tagging = early exit = 0, IC sized for the cached map
+  Case 4  Full UAMH:      UMPS + U-Tagging + early exit, IC halved (forces spills)
 
-Both cases run test_benches/tb_benchmark.v on rtl/bcnn_top.v with Icarus Verilog (in parallel),
-on the ResNet-18 tile workload exported by export_resnet_hex.py. Every reported number is
-cross-checked against the bit-exact reference model (scripts/bcnn_ref_model.py): per-sample
-outputs, mean, variance, samples executed, IC telemetry and off-chip traffic. The model is then
-used for an early-exit threshold sweep. Temporary simulation binaries are deleted afterwards.
+Both cases run test_benches/tb_dronet_top.v on rtl/bcnn_top.v with Icarus Verilog, on the
+DroNet network built by scripts/dronet_golden.py (mini 40x40 by default, --full for
+200x200 in 10-row strips). The testbench checks every layer output and the final mean /
+variance bit-exact against the golden model, so a case only counts if it passes. Its
+"BM <key> <value>" lines give cycles, off-chip traffic and IC telemetry.
 
-Output: data/hardware_benchmark.json
-Usage:  venv/Scripts/python.exe scripts/run_hardware_benchmarks.py
+Off-chip traffic is counted in beats of PC bytes (16 bytes at PC = 16). The host still moves
+every layer output through DRAM (no AXI master yet), so dram_in + egress is an upper bound.
+
+Output: data/hardware_benchmark_dronet.json (the older ResNet-tile results in
+        data/hardware_benchmark.json are left as they were)
+Usage:  python scripts/run_hardware_benchmarks.py [--full] [--S 16]
 """
 
+import argparse
 import glob
 import json
 import os
-import shutil
 import subprocess
 import sys
-import tempfile
 import time
-
-import numpy as np
-
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import bcnn_ref_model as ref  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
 CLOCK_HZ = 220e6
-BEAT_BYTES = 64
-
-CASES = {
-    "case3": dict(label="Case 3: Paper baseline HW", ic_depth=16, ic_aw=4, umps=False, utag=False, ee=False,
-                  eps=ref.EE_EPS, smin=ref.EE_MIN),
-    "case4": dict(label="Case 4: Full UAMH HW", ic_depth=8, ic_aw=3, umps=True, utag=True, ee=True,
-                  eps=40, smin=ref.EE_MIN),
-}
 
 
 def rtl_sources():
     files = []
-    for d in ("stage1_buffers", "stage2_sampler", "stage3_pe_array", "stage4_functional", "UAMH", "stage5_cache_reduction"):
-        files += sorted(glob.glob(os.path.join(ROOT, "rtl", d, "*.v")))
-    return files + [os.path.join(ROOT, "rtl", "bcnn_top.v"), os.path.join(ROOT, "test_benches", "tb_benchmark.v")]
+    for d in ("stage1_buffers", "stage2_sampler", "stage3_pe_array", "stage4_functional", "UAMH",
+              "stage5_cache_reduction"):
+        files += sorted(glob.glob(os.path.join("rtl", d, "*.v")))
+    files += ["rtl/layer_desc_table.v", "rtl/bcnn_top.v", "test_benches/tb_dronet_top.v"]
+    return [f.replace("\\", "/") for f in files]
 
 
-def compile_case(tmp, name, c):
-    out = os.path.join(tmp, name + ".vvp")
-    cmd = ["iverilog", "-g2005-sv", "-I", os.path.join(ROOT, "rtl"), "-I", DATA,
-           "-Ptb_benchmark.IC_DEPTH=%d" % c["ic_depth"], "-Ptb_benchmark.IC_AW=%d" % c["ic_aw"],
-           "-o", out] + rtl_sources()
-    subprocess.run(cmd, check=True, cwd=ROOT, capture_output=True, text=True)
-    return out
+def read_cfg(path):
+    cfg = {}
+    for line in open(path):
+        p = line.split()
+        if len(p) >= 3 and p[0] == "`define":
+            cfg[p[1]] = p[2]
+    return cfg
 
 
-def plusargs(c):
-    args = ["+nodump", "+eps=%d" % c["eps"], "+smin=%d" % c["smin"]]
-    for key in ("umps", "utag", "ee"):
-        if c[key]:
-            args.append("+" + key)
-    return args
-
-
-def parse(stdout):
-    res = dict(finals={}, mean=None, var=None)
-    for ln in stdout.splitlines():
-        p = ln.split()
-        if not p:
-            continue
-        if p[0] == "BM" and len(p) == 3 and p[1] not in ("error",):
-            res[p[1]] = int(p[2])
-        elif p[0] == "BM_FINAL":
-            res["finals"][int(p[1])] = [int(v) for v in p[2:]]
-        elif p[0] == "BM_MEAN":
-            res["mean"] = [int(v) for v in p[1:]]
-        elif p[0] == "BM_VAR":
-            res["var"] = [int(v) for v in p[1:]]
-        elif p[0] == "BM" and p[1] == "error":
-            raise RuntimeError("simulation error: " + ln)
-    return res
-
-
-def load_workload():
-    x = ref.read_hex_lines(os.path.join(DATA, "real_input_frame.hex"))
-    w = ref.read_hex_lines(os.path.join(DATA, "real_layer_weights.hex")).reshape(4, 64, 64)
-    wl = json.load(open(os.path.join(DATA, "benchmark_workload.json")))
-    cfgs = [dict(scale=1, shift=L["shift"], bias=0, relu=L["relu"], pool=L["pool"]) for L in wl["layers"]]
-    return x, w, cfgs, wl
-
-
-def verify(hw, model):
-    """Compare hardware telemetry with the reference model; return list of mismatches."""
-    errs = []
-    s = model["s_actual"]
-    for i in range(1, s + 1):
-        if hw["finals"].get(i) != [int(v) for v in model["finals"][i - 1]]:
-            errs.append("sample %d output" % i)
-    if hw["mean"] != [int(v) for v in model["mean"]]:
-        errs.append("mean")
-    if hw["var"] != [int(v) for v in model["var"]]:
-        errs.append("variance")
-    checks = dict(samples_executed=s, early_exit_triggered=int(model["early_exit"]), layers_run=model["layers_run"],
-                  ic_lines=model["ic_lines"], ic_bytes=model["ic_bytes"], high_u_cached=model["high_u_cached"],
-                  low_u_bypassed=model["low_u_bypassed"], **model["traffic"])
-    for k, v in checks.items():
-        if hw.get(k) != v:
-            errs.append("%s: hw %s model %s" % (k, hw.get(k), v))
-    return errs
+def run_case(name, golden_args, plus, out_dir):
+    subprocess.run([sys.executable, "scripts/dronet_golden.py", "--out", out_dir] + golden_args,
+                   check=True, cwd=ROOT, capture_output=True, text=True)
+    exe = os.path.join(out_dir, "bench.out")
+    subprocess.run(["iverilog", "-I", "rtl", "-I", out_dir, "-g2005-sv", "-o", exe] + rtl_sources(),
+                   check=True, cwd=ROOT, capture_output=True, text=True)
+    t0 = time.time()
+    r = subprocess.run(["vvp", "-n", exe, "+nodump"] + plus, cwd=ROOT, capture_output=True, text=True)
+    bm = {}
+    for line in r.stdout.splitlines():
+        p = line.split()
+        if len(p) == 3 and p[0] == "BM":
+            bm[p[1]] = int(p[2])
+    ok = ("PASSED PERFECTLY" in r.stdout) and ("[ERROR]" not in r.stdout)
+    cfg = read_cfg(os.path.join(ROOT, out_dir, "tb_cfg.vh"))
+    bm["ic_depth_lines"] = int(cfg["TB_IC_DEPTH"])
+    bm["ic_depth_bytes"] = int(cfg["TB_IC_DEPTH"]) * int(cfg["TB_PF"])
+    bm["samples_requested"] = int(cfg["TB_S"])
+    bm["sim_seconds"] = round(time.time() - t0, 1)
+    bm["bit_exact"] = ok
+    bm["latency_us"] = round(bm.get("cycles", 0) / CLOCK_HZ * 1e6, 2)
+    bm["offchip_beats"] = (bm.get("dram_in_beats", 0) + bm.get("egress_beats", 0) +
+                           bm.get("spill_beats", 0) + bm.get("spill_return_beats", 0))
+    return bm
 
 
 def main():
-    x, w, cfgs, wl = load_workload()
-    N, B, S = wl["schedule"]["N"], wl["schedule"]["B"], wl["schedule"]["S"]
-    tmp = tempfile.mkdtemp(prefix="bcnn_bench_")
-    results = {}
-    try:
-        procs = {}
-        for name, c in CASES.items():
-            binary = compile_case(tmp, name, c)
-            print("compiled %s (IC %d lines)" % (name, c["ic_depth"]))
-            procs[name] = (subprocess.Popen(["vvp", binary] + plusargs(c), cwd=ROOT, stdout=subprocess.PIPE,
-                                            stderr=subprocess.STDOUT, text=True), time.perf_counter())
-        for name, (proc, t0) in procs.items():
-            out, _ = proc.communicate()
-            wall = time.perf_counter() - t0
-            if proc.returncode != 0 or "BM done" not in out:
-                raise RuntimeError("%s failed:\n%s" % (name, out[-2000:]))
-            hw = parse(out)
-            c = CASES[name]
-            model = ref.run_inference(x, w, cfgs, N, B, S, c["ic_depth"], umps=c["umps"], utag=c["utag"],
-                                      ee=c["ee"], ee_eps=c["eps"], ee_min=c["smin"])
-            errs = verify(hw, model)
-            traffic = {k: hw[k] for k in ("dram_in_beats", "weight_beats", "egress_beats", "spill_write_beats",
-                                          "spill_read_beats")}
-            total_beats = sum(traffic.values())
-            finals = [hw["finals"][i] for i in sorted(hw["finals"])]
-            running_var = []
-            for i in range(1, len(finals) + 1):
-                _, v = ref.running_stats(finals[:i])
-                running_var.append(float(np.mean(v)))
-            results[name] = dict(
-                label=c["label"], config=dict(umps=c["umps"], utag=c["utag"], early_exit=c["ee"], eps=c["eps"],
-                                              s_min=c["smin"], ic_depth_lines=c["ic_depth"],
-                                              ic_capacity_bytes=hw["ic_capacity_bytes"]),
-                cycles=hw["cycles"], latency_ms=hw["cycles"] / CLOCK_HZ * 1e3,
-                samples_executed=hw["samples_executed"], samples_requested=S,
-                early_exit_triggered=bool(hw["early_exit_triggered"]), layers_run=hw["layers_run"],
-                traffic_beats=traffic, total_offchip_beats=total_beats, total_offchip_bytes=total_beats * BEAT_BYTES,
-                ic_lines=hw["ic_lines"], ic_bytes_used=hw["ic_bytes"],
-                ic_compression=hw["ic_lines"] * 64 / hw["ic_bytes"] if hw["ic_bytes"] else None,
-                high_u_cached=hw["high_u_cached"], low_u_bypassed=hw["low_u_bypassed"], spilled_lines=hw["spill_write_beats"],
-                mean=hw["mean"], variance=hw["var"], mean_variance=float(np.mean(hw["var"])),
-                per_sample_outputs=finals, running_mean_variance=running_var, model_deltas=model["deltas"],
-                verified_against_reference_model=not errs, mismatches=errs, simulation_wall_s=round(wall, 1))
-            print("%s: %d cycles (%.4f ms @ 220 MHz), %d/%d samples, %d off-chip beats, IC %d lines in %d B, "
-                  "verified=%s %s" % (name, hw["cycles"], results[name]["latency_ms"], hw["samples_executed"], S,
-                                      total_beats, hw["ic_lines"], hw["ic_bytes"], not errs, errs or ""))
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--full", action="store_true", help="200x200 DroNet (about 10 minutes per case)")
+    ap.add_argument("--S", type=int, default=16)
+    ap.add_argument("--eps", type=int, default=300, help="early-exit tolerance for Case 4")
+    a = ap.parse_args()
+    os.chdir(ROOT)
+    base = ["--preset", "full", "--strip-rows", "10"] if a.full else ["--preset", "mini"]
+    base += ["--S", str(a.S)]
+    tag = "full" if a.full else "mini"
 
-    # Early-exit threshold sweep (reference model, verified bit-exact against the RTL above)
-    sweep = []
-    for eps in (4, 10, 20, 40, 80, 160):
-        m = ref.run_inference(x, w, cfgs, N, B, S, 8, umps=True, utag=True, ee=True, ee_eps=eps)
-        sweep.append(dict(eps=eps, samples_executed=m["s_actual"], layers_run=m["layers_run"],
-                          total_offchip_beats=int(m["traffic"]["dram_in_beats"] + m["traffic"]["weight_words"] * 64 +
-                                                  m["traffic"]["egress_beats"] + m["traffic"]["spill_write_beats"] +
-                                                  m["traffic"]["spill_read_beats"]),
-                          mean_abs_error_vs_full_S=float(np.mean(np.abs(m["mean"] - results["case3"]["mean"])))))
+    # IC needed by the cached layer, to halve it for Case 4
+    probe = "sim/bench_%s_probe" % tag
+    subprocess.run([sys.executable, "scripts/dronet_golden.py", "--out", probe] + base,
+                   check=True, capture_output=True, text=True)
+    ic_full = int(read_cfg(os.path.join(probe, "tb_cfg.vh"))["TB_IC_DEPTH"])
 
-    out = dict(
-        workload=wl, clock_mhz=CLOCK_HZ / 1e6, beat_bytes=BEAT_BYTES,
-        dram_model="ideal host / DRAM in tb_benchmark.v: one 512-bit beat per cycle, zero latency",
-        cases=results, early_exit_sweep_model=sweep,
-        tool=subprocess.run(["iverilog", "-V"], capture_output=True, text=True).stdout.splitlines()[0],
-    )
-    with open(os.path.join(DATA, "hardware_benchmark.json"), "w") as fh:
+    cases = {
+        "case3": dict(label="Case 3: Paper baseline HW", golden=base, plus=[]),
+        "case4": dict(label="Case 4: Full UAMH HW", golden=base + ["--ic-depth", str(ic_full // 2)],
+                      plus=["+umps", "+utag", "+early_exit", "+ee_eps=%d" % a.eps]),
+    }
+    out = dict(workload="DroNet %s, PC=PF=16, B=1, S=%d" % (tag, a.S), clock_hz=CLOCK_HZ,
+               beat_bytes=16, cases={})
+    for name, c in cases.items():
+        print("running", c["label"], "...", flush=True)
+        m = run_case(name, c["golden"], c["plus"], "sim/bench_%s_%s" % (tag, name))
+        m["label"] = c["label"]
+        out["cases"][name] = m
+        print("  bit-exact=%s cycles=%d (%.1f us) samples=%d/%d offchip=%d beats IC %d/%d bytes spilled=%d"
+              % (m["bit_exact"], m["cycles"], m["latency_us"], m["samples"], m["samples_requested"],
+                 m["offchip_beats"], m["ic_bytes"], m["ic_depth_bytes"], m["spill_beats"]))
+    c3, c4 = out["cases"]["case3"], out["cases"]["case4"]
+    out["case4_vs_case3"] = dict(
+        speedup=round(c3["cycles"] / max(1, c4["cycles"]), 3),
+        ic_bytes_ratio=round(c4["ic_depth_bytes"] / max(1, c3["ic_depth_bytes"]), 3),
+        offchip_ratio=round(c4["offchip_beats"] / max(1, c3["offchip_beats"]), 3))
+    path = os.path.join(DATA, "hardware_benchmark_dronet.json")
+    with open(path, "w") as fh:
         json.dump(out, fh, indent=2)
-    print("wrote data/hardware_benchmark.json")
+    print("wrote data/hardware_benchmark_dronet.json")
+    return 0 if (c3["bit_exact"] and c4["bit_exact"]) else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -2,7 +2,8 @@
 """Regression runner for the BCNN accelerator testbenches (Icarus Verilog).
 
 Run from the repository root:
-    python scripts/run_tests.py            # every test
+    python scripts/run_tests.py            # every test except the slow ones
+    python scripts/run_tests.py --all      # also the 200x200 DroNet run (about 10 minutes)
     python scripts/run_tests.py stage2 top # only the named tests
     python scripts/run_tests.py --list     # show the test names
 
@@ -38,6 +39,7 @@ def all_rtl():
 
 
 PY = sys.executable
+SLOW = ("full",)
 GOLDEN = "scripts/dronet_golden.py"
 
 
@@ -64,17 +66,29 @@ def tests():
         "stage5": (g("rtl/stage4_functional/dropout_engine.v", "rtl/UAMH/*.v",
                      "rtl/stage5_cache_reduction/*.v",
                      "test_benches/tb_cache_reduction_engine.v"), [], []),
-        # tb_bcnn_top / tb_uamh_top / tb_benchmark use the pre-descriptor ports: rewritten in Step 6
         "convnet": system("dronet_convnet", ["--preset", "convnet"]),
         "convnet_uamh": system("dronet_convnet", ["--preset", "convnet"],
                                ["+umps", "+utag", "+early_exit"]),
         "mini": system("dronet_mini", ["--preset", "mini"]),
+        # UAMH at system level (replace tb_uamh_top): 16-line IC for 32 cached lines -> spills
+        "uamh_spill": system("dronet_mini_ic16", ["--preset", "mini", "--ic-depth", "16"],
+                             ["+utag", "+expect_spill"]),
+        "uamh_spill_umps": system("dronet_mini_ic16", ["--preset", "mini", "--ic-depth", "16"],
+                                  ["+umps", "+utag", "+expect_spill"]),
+        "uamh_ee": system("dronet_mini_s16", ["--preset", "mini", "--S", "16"],
+                          ["+early_exit", "+ee_eps=300", "+expect_ee"]),
+        "uamh_all": system("dronet_mini_s16_ic16", ["--preset", "mini", "--S", "16", "--ic-depth", "16"],
+                           ["+umps", "+utag", "+early_exit", "+ee_eps=300", "+expect_ee", "+expect_spill"]),
+        # full 200x200 DroNet in 10-row strips of layer 1 (about 10 minutes in Icarus)
+        "full": system("dronet_full", ["--preset", "full", "--strip-rows", "10"], ["+perf"]),
         "mini_strips": system("dronet_mini_strips", ["--preset", "mini", "--strip-rows", "4"], ["+wstream", "+perf"]),
     }
 
 
 def run(name, srcs, plus, extra, pre=()):
     os.makedirs(OUT, exist_ok=True)
+    for d in ("stage2", "stage3", "stage4", "stage5"):   # unit-test VCD folders
+        os.makedirs(os.path.join("sim", d), exist_ok=True)
     exe = os.path.join(OUT, name + ".out")
     log = os.path.join(OUT, name + ".log")
     t0 = time.time()
@@ -108,7 +122,8 @@ def main():
     if "--list" in sys.argv:
         print("\n".join(t))
         return 0
-    names = args or list(t)
+    # "full" (200x200, about 10 minutes) runs only when named or with --all
+    names = args or [n for n in t if n not in SLOW or "--all" in sys.argv]
     bad = 0
     for n in names:
         if n not in t:

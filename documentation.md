@@ -31,7 +31,7 @@ Reference paper: H. Fan, M. Ferianc, Z. Que, S. Liu, X. Niu, M. Rodrigues, W. Lu
 
 This repository implements, in synthesizable Verilog, the Monte Carlo Dropout (MCD) BayesCNN accelerator of Fan et al. The design follows the paper's overview (Fig. 4, Section III-A1): a **Neural Network Engine (NNE)** made of smart data/weight buffers, a processing engine (PE), a functional engine (FE) and a dropout engine (DE), plus a **Bernoulli sampler** that generates dropout masks in the background. On top of the paper's NNE, Stage 5 implements **Intermediate-layer Caching (IC)** (Section IV-B, Fig. 11(c)) and an on-chip **output reducer** that averages the S Monte Carlo samples (Eq. 1) and reports a per-channel variance as the uncertainty estimate.
 
-The default configuration matches the paper's implemented design point (Section VI-A): $P_V = 1$, $P_C = 64$, $P_F = 64$, INT8 linear quantization. The paper's board design ran at 225 MHz on an Intel Arria 10 SX660; the RTL headers and testbenches here use a 220 MHz clock (4.54 ns period).
+The package defaults match the paper's implemented design point (Section VI-A): $P_V = 1$, $P_C = 64$, $P_F = 64$, INT8 linear quantization. The DroNet tests run with $P_C = P_F = 16$, set as `bcnn_top` parameters. The paper's board design ran at 225 MHz on an Intel Arria 10 SX660; the RTL headers and testbenches here use a 220 MHz clock (4.54 ns period).
 
 The network is executed layer by layer on a single NNE (Section III-A2). For a network with N layers of which the last B are Bayesian, the first sample runs all N layers; every subsequent sample skips layers 1..N−B and replays the cached output of layer N−B from on-chip memory with a fresh dropout mask.
 
@@ -41,7 +41,9 @@ Beyond the paper, `rtl/UAMH/` adds three optional innovations around the IC buff
 - **Early exit** stops the Monte Carlo loop as soon as the running per-channel variance has stopped changing, and finalizes the mean and variance over the samples actually run.
 - **U-Tagging** tags every cached line by information content. Under memory pressure, flat lines are spilled to DRAM rather than filling on-chip memory, and spilled lines are brought back in order during replay.
 
-All three are disabled by default (`umps_en = utag_en = early_exit_en = 0`). With them disabled, the accelerator behaves exactly as the paper baseline, cycle for cycle.
+All three are disabled by default (`umps_en = utag_en = early_exit_en = 0`). With them disabled, the accelerator behaves as the paper baseline.
+
+**Target network (branch `dronet-rtl`).** The design now runs a complete PULP-DroNet style network: INT8, batch norm folded into the convolutions, a 5×5 stride-2 first layer with a fused 2×2 max pool, three residual blocks (1×1 stride-2 shortcut, 3×3 stride-2 and 3×3 stride-1 convolutions with the shortcut added on chip) and a fully connected layer with 2 outputs (steering, collision) written as a 7×7 convolution. Only the last layer is Bayesian (B = 1): its input is dropped out with a fresh mask in every Monte Carlo sample, and the output reducer gives the mean and the variance of the 2 outputs. The sigmoid of the collision output is left to the host. Every layer is described by a **layer descriptor** in an on-chip table (geometry, kernel, stride, padding, operators, weight and bias base addresses), so the controller runs the whole network after one `start_inference`. The verified engine size is PC = PF = 16; PC = PF = 64 still elaborates.
 
 ### 1.2 Block diagram
 
@@ -49,7 +51,7 @@ All three are disabled by default (`umps_en = utag_en = early_exit_en = 0`). Wit
                          ┌──────────────────────────────────────────────┐
                          │          Off-chip DRAM / Host Bus            │
                          └───────┬──────────────────────────▲───────────┘
-            dram_data_in (PC×8b) │ weight_din (PC×PF×8b)    │ layer_features_out (PF×PV×8b)
+            dram_data_in (PC×8b) │ weight / desc / qparam   │ layer_features_out (PF×PV×8b)
                                  ▼                          │
  ┌─────────────────────────────────────────────────────────────────────────────────────┐
  │ bcnn_top.v : Layer-level Controller  (ingress → compute → drain → advance)          │
@@ -57,7 +59,7 @@ All three are disabled by default (`umps_en = utag_en = early_exit_en = 0`). Wit
  │  ┌──────────────────────── STAGE 1: Smart Buffers ───────────────────────┐          │
  │  │ data_ingress_engine ─► Ping/Pong RAM banks (PC×PV) ─► crossbar ─► tree │◄─┐       │
  │  │ read_addr_gen (Alg. 1) ──────┘                          fan-out (×PF)  │  │IC     │
- │  │ weight_fifo ×(PC×PF) ─► tree fan-out (×PV)   (weights recirculate)     │  │replay │
+ │  │ weight_memory (PF banks, resident) · layer_desc_table · qparam memory │  │replay │
  │  └───────────────┬──────────────────────────────┬────────────────────────┘  │       │
  │      pe_data_out │ (PF×PV×PC×8b)  pe_weight_out │                           │       │
  │                  ▼                              ▼                           │       │
@@ -67,7 +69,7 @@ All three are disabled by default (`umps_en = utag_en = early_exit_en = 0`). Wit
  │  └───────────────────────────────┬───────────────────────────────────────┘   │       │
  │              pe_features_out     ▼ (PF×PV×8b)                                │       │
  │  ┌──────────── STAGE 4: Functional Engine ───────────┐   ┌──────────────────┐ │       │
- │  │ SC addition → 2D pooling ──┬──► Dropout Engine ───┼──►│ egress to DRAM   │ │       │
+ │  │ SC add (SC buffer) → pool ─┬──► Dropout Engine ───┼──►│ egress to DRAM   │ │       │
  │  │                 premask tap│      O = Y ⊙ M       │   └──────────────────┘ │       │
  │  └────────────────────────────┼──────────▲───────────┘                       │       │
  │                               │          │ mask (PF bits)                    │       │
@@ -91,7 +93,7 @@ All three are disabled by default (`umps_en = utag_en = early_exit_en = 0`). Wit
 | Paper concept | Paper reference | Hardware implementation |
 |---|---|---|
 | Channel parallelism $P_C$ | Table I, Section III-A1/III-A2 | `PC` macro: RAM banks per group, multipliers per PU, adder-tree width (`multiplier_array.v`, `adder_tree.v`, `smart_data_buffer.v`) |
-| Vector parallelism $P_V$ | Table I, Section III-A1, Fig. 6/8 | `PV` macro: RAM bank groups, weight fan-out (`smart_weight_buffer.v`), `W_tiles = W/PV` in the RAG |
+| Vector parallelism $P_V$ | Table I, Section III-A1, Fig. 6/8 | `PV` macro: RAM bank groups. Only $P_V = 1$ is implemented (see Section 7) |
 | Filter parallelism $P_F$ | Table I, Section III-A1, Fig. 6 | `PF` macro: data tree fan-out, PF parallel PUs (`processing_engine.v`), PF-bit masks |
 | Monte Carlo Dropout $O_i = Y_i \odot M_i$ | Section II-B1, Eq. 2 | `dropout_engine.v`: filter-wise mask, one bit per output filter |
 | Bernoulli sampling with $N_{lfsr}$ LFSRs | Section III-A3, Fig. 5 | `lfsr_128bit.v`, `bernoulli_sampler.v` (AND of `N_LFSR` bits), `sipo_shift_reg.v`, `mask_fifo.v` |
@@ -100,13 +102,14 @@ All three are disabled by default (`umps_en = utag_en = early_exit_en = 0`). Wit
 | Intermediate-layer Caching (IC) | Section IV-B, Fig. 11(c) | `ic_buffer.v`, replay path in `cache_reduction_engine.v`, source mux in `bcnn_top.v` |
 | Predictive mean over S samples | Section II-B, Eq. 1 | `output_reducer.v`: `mean_prediction` |
 | Uncertainty quantification | Section II-B, Section VI-A (aPE, ECE) | `output_reducer.v`: per-channel variance `uncertainty_score` (hardware proxy; the paper measures aPE/ECE in software) |
-| Algorithm 1 loop nest | Section III-B1 | `read_addr_gen.v` (h, w, kl, kh, kw, c loops) |
-| Data arrangement (channel-first, row-by-row, frame-by-frame) | Section III-A4, Fig. 7 | `data_ingress_engine.v` and `read_addr_gen.v` address map |
-| Shortcut addition | Section III-B2, Fig. 9 | `sc_addition_unit.v` |
+| Algorithm 1 loop nest | Section III-B1 | `read_addr_gen.v` (f/PF, h, w, kh, kw, c/PC loops, with stride and zero padding) |
+| Data arrangement | Section III-A4, Fig. 7 | `data_ingress_engine.v` and `read_addr_gen.v` address map: channel tile outermost, then rows, then columns |
+| Shortcut addition | Section III-B2, Fig. 9 | `sc_addition_unit.v` with the on-chip `sc_buffer.v` |
 | 2D pooling | Section II-A Fig. 3, Section III-B3 | `pooling_unit_2d.v` |
 | 8-bit linear quantization | Section III-A2, Section VI-A | `linear_quantizer.v` |
 | Double buffering of inputs | Section III-A2, Section V-B | Ping/Pong RAM banks in `smart_data_buffer.v` |
-| Weight reuse ("fetched weights flow back to FIFOs") | Section III-A4, Fig. 8 | Weight recirculation in `bcnn_top.v` |
+| Weight reuse | Section III-A4, Fig. 8 | Weights stay resident in `weight_memory.v` for every filter tile and every MC sample (replaces the FIFO recirculation) |
+| Per-layer control | Section III-A2 (controller) | `layer_desc_table.v` + the controller in `bcnn_top.v` |
 
 ---
 
@@ -119,16 +122,20 @@ Every RTL file includes `bcnn_pkg.vh` (compiled with `-I rtl`) and exposes each 
 | Macro | Value | Meaning |
 |---|---|---|
 | `DATA_WIDTH` | 8 | INT8 activations and weights (Section VI-A) |
-| `RAM_DEPTH` | 1024 | Words per RAM bank |
+| `RAM_DEPTH` | 1024 | Words per RAM bank (default; `bcnn_top` has a `RAM_DEPTH` parameter, power of two) |
 | `ADDR_WIDTH` | 10 | $\lceil\log_2(\text{RAM\_DEPTH})\rceil$ |
 | `PC` | 64 | Channel parallelism |
 | `PV` | 1 | Vector parallelism |
 | `PF` | 64 | Filter parallelism |
-| `DIM_WIDTH` | 16 | Width of H, W, L |
-| `TILE_CNT_WIDTH` | 10 | Width of `C_tiles` (= C/PC) and `W_tiles` (= W/PV) |
-| `KERNEL_DIM_WIDTH` | 4 | Width of KH, KW, KL |
-| `STRIDE_WIDTH` | 3 | Width of stride |
-| `FIFO_DEPTH` | 512 | Depth of each weight FIFO |
+| `DIM_WIDTH` | 16 | Width of H, W |
+| `TILE_CNT_WIDTH` | 10 | Width of `C_tiles` (= C/PC) and `F_tiles` (= F/PF) |
+| `KERNEL_DIM_WIDTH` | 4 | Width of KH, KW (kernels 1..7 are verified) |
+| `STRIDE_WIDTH` | 3 | Width of stride (1..4 verified) |
+| `PAD_WIDTH` | 3 | Width of each padding value (top, bottom, left, right) |
+| `WEIGHT_DEPTH` / `WEIGHT_ADDR_WIDTH` | 2048 / 11 | Rows of the weight memory; one row holds PC weights for each of the PF banks |
+| `BIAS_DEPTH` / `BIAS_ADDR_WIDTH` | 1024 / 10 | Per-filter scale/bias entries |
+| `DESC_WIDTH` and `DESC_*` | 160 bits | Layer descriptor layout (field LSBs and widths, see the master top-level section) |
+| `FIFO_DEPTH` | 512 | Legacy (the weight FIFOs were removed) |
 
 ### 2.2 Stage 2 — Bernoulli sampler
 
@@ -145,9 +152,9 @@ Every RTL file includes `bcnn_pkg.vh` (compiled with `-I rtl`) and exposes each 
 
 | Macro | Value | Meaning |
 |---|---|---|
-| `LOG2_PC` | 6 | Adder-tree depth for PC = 64 |
+| `LOG2_PC` | 6 | Default only; modules use `$clog2(PC)` |
 | `MULT_OUT_WIDTH` | 16 | INT8 × INT8 product |
-| `ADDR_TREE_WIDTH` | 22 | 16 + log2(64) bits of adder-tree growth |
+| `ADDR_TREE_WIDTH` | 22 | Default only; modules use 16 + `$clog2(PC)` |
 | `ACCUM_WIDTH` | 32 | Window accumulator |
 | `QUANT_SCALE_WIDTH` | 16 | Signed fixed-point scale |
 | `QUANT_SHIFT_WIDTH` | 5 | Right-shift amount (0..31) |
@@ -160,7 +167,7 @@ Every RTL file includes `bcnn_pkg.vh` (compiled with `-I rtl`) and exposes each 
 | `POOL_MODE_WIDTH` | 2 | Pooling mode select |
 | `POOL_MODE_BYPASS` / `MAX` / `AVG` | `2'b00` / `2'b01` / `2'b10` | Pooling modes |
 | `POOL_WIN_SIZE` | 4 | 2×2 window |
-| `POOL_CNT_WIDTH` | 2 | $\log_2(4)$; also the avg-pool divide shift |
+| `POOL_CNT_WIDTH` | 2 | Legacy (the pool counter was removed; the line-buffer pool uses `MAX_POOL_W`) |
 
 ### 2.5 Stage 5 — cache & reduction
 
@@ -197,9 +204,9 @@ Every RTL file includes `bcnn_pkg.vh` (compiled with `-I rtl`) and exposes each 
 - **No hard-coded widths.** Ports, buses and constants are written in terms of these macros or module parameters, e.g. `[(PF*PV*DATA_WIDTH)-1:0]`, `{DATA_WIDTH{1'b0}}`. A channel is always sliced as `bus[f*DATA_WIDTH +: DATA_WIDTH]`; its sign bit is `bus[(f+1)*DATA_WIDTH-1]`. An earlier bug used `bus[f*DATA_WIDTH-1 +: DATA_WIDTH]`, which reads bit −1 (X) for channel 0 and misaligns every other channel. That form is banned.
 - **Two levels of reconfiguration**, as in the paper (Section V-A):
   - *Hardware parameters* (synthesis time): `PC`, `PF`, `PV`, `N_LFSR`, memory depths. The paper explores $P_C, P_F \in \{8,16,32,64,128\}$ and $P_V \in \{1,4,8,16\}$.
-  - *Run-time configuration* (per layer, from the host): `H`, `W`, `C_tiles`, `W_tiles`, `L_frames`, `KH`, `KW`, `KL`, `stride`, `mode_3d`, `relu_en`, `sc_en`, `pool_mode` and the quantization triplet. Per network: `total_layers_N`, `bayesian_layers_B`, `total_samples_S`.
+  - *Run-time configuration* (per layer, in the descriptor table): input and output H × W, `C_tiles`, `F_tiles`, KH, KW, stride, four padding values, weight and bias base addresses, shift, `relu_in`, `relu_out`, pool mode, `sc_write`, `sc_add`, `reuse`, `egress`, `prefetch`. Per filter (in the quant parameter memory): scale and bias. Per network: `total_layers_N`, `bayesian_layers_B`, `total_samples_S`.
   - *UAMH configuration* (per inference, latched at `start_inference`): `umps_en`, `umps_thresh`, `utag_en`, `utag_zero_thresh`, `utag_high_count_th`, `early_exit_en`, `early_exit_thresh`, `early_exit_min_samples`.
-- **Topologies.** LeNet-5, VGG-11, ResNet-18/34 and 3D CNNs are expressed as sequences of convolution layers with optional ReLU, pooling, shortcut addition and MCD. They differ only in the run-time configuration above and in the number of layers N, as long as each layer fits the current RTL limits in [Section 7](#7-known-limitations--deviations-from-the-paper). In particular the address generator has no filter-tile loop, padding or strided output sizing yet, and pooling assumes consecutive pixels. The verified system configuration is a 3-layer 1×1-convolution network.
+- **Topologies.** A network is a list of descriptors: convolutions with any kernel 1..7, stride 1..4 and per-side padding, any number of filter and channel tiles, optional ReLU on the input and on the output, a 2×2 max or average pool, and a shortcut that one layer writes and a later layer adds. The verified networks are PULP-DroNet (full 200×200 and a 40×40 version) and a small 5-layer conv net. 3D convolution is not supported any more (see [Section 7](#7-known-limitations--deviations-from-the-paper)).
 
 ---
 
@@ -221,39 +228,31 @@ Pipeline latencies quoted below are in clock cycles. "Issue" means the cycle in 
 #### 3.1.2 `data_ingress_engine.v`
 
 - **Path:** `rtl/stage1_buffers/data_ingress_engine.v`
-- **Purpose:** DRAM-to-BRAM DMA. It accepts an AXI-stream-style feature stream, one pixel of PC channels per beat, and writes each beat to its address in the RAM banks.
+- **Purpose:** DRAM-to-BRAM DMA. It accepts an AXI-stream-style feature stream, one pixel of PC channels per beat, and writes each beat to the next address of the RAM banks.
 - **Paper reference:** Section III-A4 (input loaded from off-chip memory and cached in RAM banks before each layer); Section III-B1 and Fig. 7 (data arrangement).
 - **Interface:**
-  - Inputs: `start_ingress`, geometry (`H`, `W`, `C_tiles`, `W_tiles`, `L_frames`), and the `dram_valid` / `dram_data_in` stream.
+  - Inputs: `start_ingress`, geometry (`H`, `W`, `C_tiles`), and the `dram_valid` / `dram_data_in` stream.
   - Outputs: `dram_ready`, `ingress_busy`, `ingress_done`, and the BRAM write bus (`we_a`, `addr_a`, `din_a`).
 - **Datapath:**
   - **States:** `STATE_IDLE` → `STATE_WRITE` → `STATE_DONE`.
-  - **Counters:** nested counters `c_tile_cnt` (innermost), `w_tile_cnt`, `h_cnt` and `l_cnt` walk the tensor in channel-first, row-by-row, frame-by-frame order (Fig. 7).
-  - **Address map:** each accepted beat is written to $\mathcal{M}(l,h,w,c) = ((l \cdot H + h)\cdot W_{tiles} + w_{tile})\cdot C_{tiles} + c_{tile}$.
+  - **Order:** the stream comes in channel tile by channel tile; inside a tile, row by row; inside a row, column by column. The address of a beat is its beat number, so $\mathcal{M}(c,h,w) = (c \cdot H + h)\cdot W + w$.
   - **Write data:** `din_a = {PV{dram_data_in}}`, with all `we_a` bits set.
-- **Timing notes:**
-  - A beat is accepted when `dram_valid && dram_ready`. `dram_ready` is registered, rises the cycle after `start_ingress`, and drops at the accept edge of the last beat.
-  - **Fix:** `ingress_done` used to be set and never cleared, so every later layer would immediately look finished. It is now cleared in `STATE_IDLE`, making it a short strobe (high from the last accept through `STATE_DONE`). The final RAM write lands on the `STATE_DONE` edge, so the data is in BRAM by the time the controller acts on `ingress_done`.
+- **Timing notes:** A beat is accepted when `dram_valid && dram_ready`. `ingress_done` is high from the last accepted beat through `STATE_DONE`. The final RAM write lands on the `STATE_DONE` edge, so the data is in BRAM when the controller acts on `ingress_done`.
 
 #### 3.1.3 `read_addr_gen.v`
 
 - **Path:** `rtl/stage1_buffers/read_addr_gen.v`
-- **Purpose:** Read Address Generator (RAG). It walks the convolution sliding windows and issues one BRAM row read per cycle.
-- **Paper reference:** Section III-B1, **Algorithm 1** (loops 3–8: h, w/PV, kl, kh, kw, c/PC); Section III-A4 (the RAG receives kernel size and stride from the controller).
+- **Purpose:** Read Address Generator (RAG). It walks the convolution windows and issues one BRAM read per cycle. With each read it also gives the weight memory address and the filter tile.
+- **Paper reference:** Section III-B1, **Algorithm 1** (F/PF, h, w, kh, kw, c/PC loops); Section III-A4.
 - **Interface:**
-  - Inputs: `start_layer`, `mode_3d`, `H`, `W`, `C_tiles`, `W_tiles`, `KH`, `KW`, `KL`, `stride`.
-  - Outputs: `read_addr`, `re_b`, `window_done`, `last_window`, `layer_done`.
+  - Inputs: `start_layer`, `H_in`, `W_in`, `C_tiles`, `H_out`, `W_out`, `F_tiles`, `KH`, `KW`, `stride`, `pad_top`, `pad_left`, `w_base`.
+  - Outputs: `read_addr`, `re_b`, `pad`, `w_addr`, `f_tile`, `window_done`, `last_window`, `layer_done`.
 - **Datapath:**
-  - **Loop order:** cascaded counters in Algorithm 1 order, from innermost to outermost: `c_tile_cnt` → `kw_cnt` → `kh_cnt` → `kl_cnt` (3D only) → `w_tile_cnt` → `h_cnt`.
-  - **Input coordinates:** `h_in = h_cnt·stride + kh_cnt`, `w_in = w_tile_cnt·PV·stride + kw_cnt` and `l_in = kl_cnt`.
-  - **Address:** these are mapped through the same $\mathcal{M}$ as the ingress engine.
-  - **States:** `STATE_IDLE` → `STATE_READ` → `STATE_DONE`.
-- **Timing notes (fixes):**
-  - `read_addr`, `re_b`, `window_done` and `last_window` are registered on the same edge and describe **the same read**.
-  - Previously `re_b` rose one cycle before the first address, so the first read returned stale data. It also fell in the same cycle the last address appeared, so the last read was never performed. Both are fixed: `re_b` stays high for exactly the issued reads.
-  - `window_done` used to be set unconditionally in `STATE_READ`. It now pulses only on the last read of each window (last c, kw, kh and kl), so the accumulator in Stage 3 closes its windows correctly.
-  - The new `last_window` output is high while the reads of the final output window are issued (`w_tile_cnt == W_tiles−1 && h_cnt == H−1`). The top level uses it to drain the weight FIFO at the end of a layer.
-  - `layer_done` pulses with the last read issue. The data is still in the pipeline at that point; the top level drains it before advancing the layer.
+  - **Loop order** (outermost first): filter tile, output row, output column, kh, kw, channel tile. One input bank serves all F/PF filter tiles, so a layer's input is loaded once.
+  - **Input coordinates:** `h_in = h_out·stride − pad_top + kh`, `w_in = w_out·stride − pad_left + kw`, both signed. A tap outside the map sets `pad`, does not read the RAM, and is fed to the PE as zero. Bottom and right padding follow from `H_out`/`W_out`.
+  - **Address:** `((c·H_in) + h_in)·W_in + w_in`, the same map as the ingress engine.
+  - **Weight address:** `w_base + f_tile·(KH·KW·C_tiles) + step`, where `step` counts the reads of the current window.
+- **Timing notes:** every output is registered on the same edge and describes **the same read**. `window_done` pulses on the last read of each window, `last_window` is high during the last window of the layer and `layer_done` pulses with the last read.
 
 #### 3.1.4 `crossbar_switch.v`
 
@@ -262,7 +261,7 @@ Pipeline latencies quoted below are in clock cycles. "Issue" means the cycle in 
 - **Paper reference:** Section III-A4, Fig. 6 ("together with the crossbar and RAG, the RAM banks are able to output $P_C \times P_V$ data in parallel in a sliding window manner").
 - **Interface:** `enable`, `raw_bank_data` → `aligned_data` (`PC×PV×DATA_WIDTH` bits).
 - **Datapath:** Combinational. Passes `raw_bank_data` when `enable` is high and drives zero otherwise.
-- **Timing notes:** With $P_V = 1$ no lane rotation is needed, so the crossbar is an identity router. `enable` is now the **BRAM-latency-delayed** read strobe (`rag_re_b_d1`), so the gate opens in the cycle the data actually leaves the banks. A full $P_V > 1$ sliding-window rotation is not yet implemented (see Section 6).
+- **Timing notes:** With $P_V = 1$ no lane rotation is needed, so the crossbar is an identity router. `enable` is now the **BRAM-latency-delayed** read strobe (`rag_re_b_d1`), so the gate opens in the cycle the data actually leaves the banks. A full $P_V > 1$ sliding-window rotation is not yet implemented (see Section 7).
 
 #### 3.1.5 `tree_fanout.v`
 
@@ -276,38 +275,31 @@ Pipeline latencies quoted below are in clock cycles. "Issue" means the cycle in 
 
 - **Path:** `rtl/stage1_buffers/smart_data_buffer.v`
 - **Purpose:** Top-level feature-memory subsystem. It integrates the ingress DMA, the RAG, two Ping/Pong sets of `PC×PV` RAM banks, the crossbar and the tree fan-out.
-- **Paper reference:** Section III-A4, Fig. 6; double buffering in Section III-A2 and the memory model in Section V-B ($MEM = 2\times(MEM_{in}+MEM_{weight})+MEM_{FIFO}$).
+- **Paper reference:** Section III-A4, Fig. 6; double buffering in Section III-A2.
 - **Interface:**
-  - Configuration and select: `ping_pong_sel` (0 = write Ping / read Pong, 1 = write Pong / read Ping) and the layer geometry.
-  - Ingress side: `start_ingress`, `dram_valid`, `dram_data_in`, `dram_ready`, `ingress_done`.
-  - Compute side: `start_compute`, `re_b_valid`, `window_done`, `layer_done`, `read_issue`, `last_window`, `pe_data_out`.
+  - Select: `ping_pong_sel` (0 = write Ping / read Pong, 1 = write Pong / read Ping).
+  - Ingress side: `start_ingress`, its own geometry (`ing_H`, `ing_W`, `ing_C_tiles`), `dram_valid`, `dram_data_in`, `dram_ready`, `ingress_done`, `ingress_busy`.
+  - Compute side: `start_compute`, the RAG geometry, `w_base`, `relu_in`; outputs `re_b_valid`, `window_done`, `read_issue`, `w_addr`, `f_tile`, `last_window`, `layer_done`, `pe_data_out`.
 - **Datapath:**
-  - The ingress engine drives Port A of the bank set selected for writing; the RAG drives Port B of the other set.
-  - `raw_ram_out` is muxed from the set being read, gated by the crossbar, then fanned out PF times.
-- **Timing notes (fixes):**
-  - `re_b_valid` and `window_done` are now registered one cycle after the RAG (`rag_re_b_d1`, `rag_window_done_d1`), so they line up with `dout_b`. Before this, the PE received each strobe one cycle before its data.
-  - `read_issue` (the undelayed `re_b`) and `last_window` are exported aligned with the read *request*. The weight FIFO has a registered pop, so popping on `read_issue` puts the weight word on `pe_weight_out` in the same cycle the data word reaches `pe_data_out`.
-  - `layer_done` is passed through undelayed.
+  - The ingress engine writes one bank set while the RAG reads the other. Because the ingress has its own geometry, the next layer can be loaded while the current one computes (prefetch, see the master top-level section).
+  - `pad` is delayed with the BRAM read and turns the read data into zeros. With `relu_in` set, negative values are clamped to zero on the way to the PE (the pre-activation ReLU of a residual block).
+- **Timing notes:** `re_b_valid` and `window_done` are delayed one cycle so they line up with the BRAM data. `read_issue`, `w_addr`, `f_tile`, `last_window` and `layer_done` are aligned with the read request; the weight memory has the same one-cycle read latency as the data banks, so both reach the PE together.
 
-#### 3.1.7 `weight_fifo.v`
+#### 3.1.7 `weight_memory.v`
 
-- **Path:** `rtl/stage1_buffers/weight_fifo.v`
-- **Purpose:** One weight FIFO (one INT8 weight per word).
-- **Paper reference:** Section III-A4 "Smart Weight Buffer", Fig. 8 (the $P_C \times P_F$ FIFOs).
-- **Interface:** `push`, `din`, `full`; `pop`, `dout`, `empty`.
-- **Datapath:** Circular buffer with `wr_ptr`, `rd_ptr` and an occupancy `count` of `ADDR_WIDTH+1` bits. Push and pop can happen in the same cycle.
-- **Timing notes:** `dout` is **registered on pop**, not first-word-fall-through. The popped word appears the cycle after `pop` and is **held** until the next pop. The top level relies on both properties: it pops one cycle ahead (on `read_issue`), and for a one-step window it pops once and lets `dout` hold the word for the whole layer.
+- **Path:** `rtl/stage1_buffers/weight_memory.v`
+- **Purpose:** Resident weights of every layer. It replaces the weight FIFOs and their recirculation.
+- **Paper reference:** Section III-A4, Fig. 8 (weights are reused for every input window).
+- **Interface:** write port `wr_en`, `wr_bank`, `wr_addr`, `wr_data` (PC bytes of one filter); read port `rd_en`, `rd_addr` → `rd_data` (`PF×PC×DATA_WIDTH`, registered).
+- **Datapath:** PF banks (one per filter of a tile), each `WEIGHT_DEPTH` rows of PC bytes. Row `w_base + f_tile·KH·KW·C_tiles + (kh·KW + kw)·C_tiles + c` of bank f holds the PC weights of filter `f_tile·PF + f` for that tap and channel tile. The read and write ports are independent, so the host may write the weights of a later layer while a layer computes.
+- **Timing notes:** 1-cycle registered read, the same as the data banks.
 
-#### 3.1.8 `smart_weight_buffer.v`
+#### 3.1.8 `layer_desc_table.v`
 
-- **Path:** `rtl/stage1_buffers/smart_weight_buffer.v`
-- **Purpose:** $P_C \times P_F$ parallel weight FIFOs plus a $P_V$ fan-out.
-- **Paper reference:** Section III-A4, Fig. 8 ("the smart weight buffer only contains $P_C \times P_F$ FIFOs and a tree-like fan-out … The fetched weights will flow back to FIFOs for data reuse").
-- **Interface:** `weight_push`, `weight_din` (`PC×PF×DATA_WIDTH`), `weight_full`; `weight_pop`, `pe_weight_out` (`PV×PC×PF×DATA_WIDTH`), `weight_empty`.
-- **Datapath:** FIFO `idx` stores byte `idx` of `weight_din`, where `idx = f·PC + c` (filter f, channel c). This matches the per-filter slicing in `processing_engine.v`. All FIFOs share push and pop. `weight_full` and `weight_empty` are ORs across the FIFOs. The raw bus is replicated PV times.
-- **Reuse:** The "flow back" weight reuse of Fig. 8 is implemented around this module in `bcnn_top.v` (see 3.6).
-
----
+- **Path:** `rtl/layer_desc_table.v`
+- **Purpose:** On-chip table of layer descriptors (`2^LAYER_CNT_WIDTH` entries of `DESC_WIDTH` = 160 bits).
+- **Interface:** synchronous write port (`wr_en`, `wr_addr`, `wr_data`); two asynchronous read ports. Port A reads the current layer, port B reads the next layer (for prefetch).
+- **Notes:** the field layout is defined by the `DESC_*` macros in `bcnn_pkg.vh` and packed by `pack_desc()` in `scripts/dronet_golden.py`. Entry 0 is unused; layers are numbered 1..N.
 
 ### Stage 2 — Bernoulli Sampler (`rtl/stage2_sampler/`)
 
@@ -322,7 +314,7 @@ Pipeline latencies quoted below are in clock cycles. "Issue" means the cycle in 
   - **Shift:** the state shifts left with the feedback entering bit 0. The output bit is the MSB, `r_state[127]`.
   - **Reset:** the state resets to `DEFAULT_SEED = 128'hACE1_BEEF_CAFE_1234_5678_9ABC_DEF0_1357`.
   - **Seed load:** `load_seed` loads `seed_in`. An all-zero seed is replaced by `DEFAULT_SEED`, because a zero state would lock up the LFSR.
-- **Notes:** The tap positions in Fig. 5 (R120–R127) differ from the polynomial used here; the comment in `bcnn_pkg.vh` records the paper's alternative. Because the output is the MSB of a left-shifting register, the first 128 output bits are the seed itself. The first two 64-bit masks after reset are therefore `0xACE1BEEFCAFE1234` and `0x56789ABCDEF01357`, as the verification logs show. For production Monte Carlo runs, load a seed and discard the first 128 bits.
+- **Notes:** The tap positions in Fig. 5 (R120–R127) differ from the polynomial used here; the comment in `bcnn_pkg.vh` records the paper's alternative. Because the output is the MSB of a left-shifting register, the first 128 output bits are the seed itself. To avoid that, `bernoulli_sampler.v` now runs the LFSR for 128 cycles after reset and after every seed load before any mask bit is used (D14, see 3.2.4).
 
 #### 3.2.2 `sipo_shift_reg.v`
 
@@ -352,6 +344,7 @@ Pipeline latencies quoted below are in clock cycles. "Issue" means the cycle in 
 - **Datapath:**
   - **LFSRs:** `N_LFSR` instances, each seeded with `seed_in ^ i` so they decorrelate.
   - **Keep probability:** `bernoulli_bit = &lfsr_bits`, so the keep probability is $p = 1/2^{N_{lfsr}}$. The paper allows $N_{lfsr}$ from 1 to 5, giving a minimum $p = 1/2^5$.
+  - **Warm-up (D14):** after reset and after each `load_seed`, the LFSRs step `LFSR_WIDTH` times before the SIPO takes any bit, so no mask contains the seed itself. A seed load also flushes the SIPO and the FIFO. `sampler_ready` goes high when the warm-up is over.
   - **Back-pressure:** the LFSRs and the SIPO advance only when `sampler_en && !mask_full`, so sampling stalls instead of overflowing.
   - **Valid:** `mask_valid = !mask_empty`.
 - **Notes:** A mask bit of 1 means **keep** the filter; 0 means drop it. In `bcnn_top.v` the sampler is permanently enabled, which keeps the FIFO ahead of the computation as in Fig. 10.
@@ -372,11 +365,10 @@ Pipeline latencies quoted below are in clock cycles. "Issue" means the cycle in 
 #### 3.3.2 `adder_tree.v`
 
 - **Path:** `rtl/stage3_pe_array/adder_tree.v`
-- **Purpose:** Balanced binary reduction of the PC products to a single partial sum.
+- **Purpose:** Binary reduction of the PC products to a single partial sum.
 - **Paper reference:** Section III-A2 ("followed by a $\log_2 P_C$-level adder tree").
-- **Interface:** `prod_vec` → `sum_out` (`ADDR_TREE_WIDTH` = 22 bits, signed).
-- **Datapath:** Six combinational levels (PC → PC/2 → … → 1), each one bit wider than the last (17 … 22 bits). That is exactly enough to hold a sum of 64 signed 16-bit products without overflow.
-- **Notes:** The number of levels is written out explicitly for six levels, so the module currently requires $P_C = 64$; the `LOG2_PC` parameter is not yet used to generate the levels. A recursive or generate-by-level tree would be needed for other $P_C$ values (see Section 6).
+- **Interface:** `prod_vec` → `sum_out` (`16 + $clog2(PC)` bits, signed).
+- **Datapath (D4):** a generic heap-ordered tree. PC is padded with zeros to the next power of two P2; leaf i sits at node P2−1+i and node n = node 2n+1 + node 2n+2. It works for any PC (3, 8, 16, 20, 32 and 64 are tested) and is still combinational; the MAC register follows it.
 
 #### 3.3.3 `mac_unit.v`
 
@@ -428,6 +420,14 @@ Pipeline latencies quoted below are in clock cycles. "Issue" means the cycle in 
 - **Paper reference:** Section III-A2, Fig. 4 ("In PE, there are … processing units (PUs)"); filter parallelism $P_F$.
 - **Interface:** `valid_in`, `window_done`, `relu_en`, `pe_data_in` and `pe_weight_in` (`PF×PV×PC×DATA_WIDTH`), quantization parameters → `pe_features_out` (`PF×PV×DATA_WIDTH`), `features_valid`.
 - **Datapath:** PU `f` takes data slice `f` (the identical fanned-out copy) and weight slice `f` (filter f's PC weights). Its output byte becomes channel `f` of `pe_features_out`. All PUs run in lock-step, so `features_valid` is taken from PU 0.
+- **Per-filter scale and bias:** `quant_scale` and `quant_bias` are now vectors (`PF×QUANT_SCALE_WIDTH`, `PF×QUANT_BIAS_WIDTH`); PU f uses slice f. The shift stays one value per layer.
+
+#### 3.3.9 `quant_param_memory.v`
+
+- **Path:** `rtl/stage3_pe_array/quant_param_memory.v`
+- **Purpose:** Per-filter requantization parameters (folded batch norm): one {scale, bias} entry per output filter of every layer.
+- **Interface:** write `wr_en`, `wr_addr`, `wr_scale`, `wr_bias`; read `rd_en`, `rd_row` → `scale_vec`, `bias_vec` (registered).
+- **Datapath:** PF banks; entry e lives in bank e mod PF, row e / PF. One row read gives the parameters of one filter tile. In `bcnn_top.v` the row is `b_base/PF + f_tile`, with `f_tile` delayed so the parameters arrive with the accumulator result.
 
 ---
 
@@ -440,22 +440,21 @@ Pipeline latencies quoted below are in clock cycles. "Issue" means the cycle in 
 - **Paper reference:** Section III-B2, Fig. 9 (2D/3D SC addition using the SC buffer); Section III-A2 (functional engine).
 - **Interface:** `valid_in`, `sc_en`, `conv_features_in`, `sc_features_in` → `sc_features_out`, `valid_out`.
 - **Datapath:** Combinational, per channel. A (DATA_WIDTH+1)-bit signed sum is clamped to [−128, +127]. If `sc_en = 0`, the convolution value passes through. **Latency: 0 cycles** (`valid_out = valid_in`).
-- **Notes:** The cached input X comes from the `sc_features_in` port. The SC/Pool buffer of Fig. 9 that would produce it lives outside the current top level.
+- **Notes:** The operand X comes from `sc_buffer.v` (3.4.5), filled by the shortcut layer of the same block.
 
 #### 3.4.2 `pooling_unit_2d.v`
 
 - **Path:** `rtl/stage4_functional/pooling_unit_2d.v`
-- **Purpose:** 2×2 max pooling, average pooling, or bypass across all PF×PV channels.
-- **Paper reference:** Section II-A, Fig. 3(a) (2D max pooling); Section III-B3 (pooling in the functional engine).
-- **Interface:** `valid_in`, `pool_mode`, `pool_win_done`, `pool_step`, `features_in` → `pooled_features`, `valid_out`.
-- **Datapath:**
-  - **Bypass:** register and forward the input.
-  - **Max:** `max_regs[i]` is loaded at `pool_step == 0` and updated when a larger value arrives. On `pool_win_done`, it outputs `max(max_regs[i], current)`.
-  - **Avg:** `sum_regs[i]` is a (DATA_WIDTH+POOL_CNT_WIDTH)-bit signed accumulator. On `pool_win_done`, it outputs `(sum + current) >>> POOL_CNT_WIDTH`, i.e. the floor of the sum divided by 4.
-  - `valid_out` follows `pool_win_done` in the pooling modes. **Latency: 1 cycle.**
-- **Fixes:**
-  - The average path sliced channels as `features_in[i*DATA_WIDTH-1 +: DATA_WIDTH]`. For channel 0 that starts at bit −1, so the output was **X**, and every other channel was misaligned by one bit. Both the sum and output slices now use `[i*DATA_WIDTH +: DATA_WIDTH]`.
-  - The sign-extended operand is now explicitly `$signed`, so the arithmetic shift preserves negative averages.
+- **Purpose:** 2×2 stride-2 max pooling, average pooling, or bypass across all PF×PV channels, on a map that arrives in raster order.
+- **Paper reference:** Section II-A, Fig. 3(a); Section III-B3.
+- **Interface:** `valid_in`, `layer_start`, `pool_mode`, `pool_width` (width of the conv output row), `features_in` → `pooled_features`, `valid_out`. Parameter `MAX_POOL_W` is the widest row that can be pooled.
+- **Datapath (line buffer):**
+  - A column counter and an odd-row flag follow the raster position; `layer_start` resets them.
+  - On even rows, each pair of pixels (columns 2k, 2k+1) is reduced to one value (max, or a 9-bit sum) and stored in `line_buf[k]`. The buffer holds `MAX_POOL_W/2` entries.
+  - On odd rows, the pair is combined with `line_buf[k]` and one pooled pixel is output: the max of both, or `(p + q) >>> 2` (floor of the average).
+  - Filter tiles come one after another in (f_tile, h, w) order. Each tile has an even number of rows, so the raster position simply continues across tiles.
+  - **Latency:** 1 cycle. Gaps in `valid_in` are allowed.
+- **Before:** four *consecutive* pixels formed one window, which is a true 2×2 window only when the map is 2 pixels wide.
 
 #### 3.4.3 `dropout_engine.v`
 
@@ -478,10 +477,18 @@ Pipeline latencies quoted below are in clock cycles. "Issue" means the cycle in 
 - **Purpose:** Top level of Stage 4: SC addition → pooling → dropout.
 - **Paper reference:** Section III-A2, Fig. 4 (functional engine and dropout engine).
 - **Interface:**
-  - Inputs: `valid_in`, `sc_en`, `pool_mode`, `pool_win_done`, `pool_step`, `mcd_en`, `conv_features_in`, `sc_features_in`, `mask_in`, `mask_valid`, `mask_load`.
+  - Inputs: `valid_in`, `sc_en`, `pool_mode`, `layer_start`, `pool_width`, `mcd_en`, `conv_features_in`, `sc_features_in`, `mask_in`, `mask_valid`, `mask_load` (pulsed with the first pixel of each filter tile).
   - Outputs: `mask_pop`, `stage4_features_out`, `stage4_valid_out`, **`premask_features_out`, `premask_valid_out`**.
 - **Datapath:** `sc_addition_unit` (0 cycles) → `pooling_unit_2d` (1 cycle) → `dropout_engine` (1 cycle). **Total latency: 2 cycles.**
 - **Pre-dropout tap:** `premask_features_out` / `premask_valid_out` expose the pooling output *before* the mask. IC must cache the unmasked layer N−B output so that every later sample can apply its own fresh mask (Section IV-B: "the final result of the second MC sample can be obtained by applying MCD on the cached data"). Caching the masked output would freeze sample 1's mask into every sample.
+
+#### 3.4.5 `sc_buffer.v`
+
+- **Path:** `rtl/stage4_functional/sc_buffer.v`
+- **Purpose:** On-chip shortcut (SC) buffer (D7). The 1×1 shortcut layer of a residual block writes its output here (`sc_write` in its descriptor); the last 3×3 layer of the block reads it back and adds it (`sc_add`). The shortcut never goes through DRAM.
+- **Paper reference:** Section III-B2, Fig. 9.
+- **Interface:** `wr_restart`, `wr_en`, `wr_data`; `rd_restart`, `rd_next` → `rd_data` (first-word fall-through); `wr_count`, `overflow` (sticky). Parameter `SC_DEPTH` (beats of PF×PV bytes).
+- **Datapath:** a simple sequential memory. Both layers produce their outputs in the same (f_tile, h, w) order, so beat k of one is added to beat k of the other. DroNet needs 25·25·32 bytes, which is 1250 beats at PF = 16. In `bcnn_top.v`, `rd_next` is the PE output valid of the adding layer, so the operand is ready in the same cycle as the conv value.
 
 ---
 
@@ -532,6 +539,7 @@ Pipeline latencies quoted below are in clock cycles. "Issue" means the cycle in 
     - `ic_read_en = bypass_feature_extractor && layer == det + 1`
     - `mcd_en = busy && B ≠ 0 && det ≤ layer < N`, i.e. MCD on the outputs of layers N−B..N−1, which are the inputs of the B Bayesian layers
     - `is_final_layer = busy && layer == N`
+    - `input_masked = busy && B ≠ 0 && layer > det`: the input of this layer was dropped out, so the requantizer rescales it (D13, see the master top-level section)
   - **Savings:** total layer executions are $N + (S-1)\cdot B = (N-B) + B\cdot S$ instead of $N \cdot S$. With early exit, S is replaced by $s_{actual}$.
 
 #### 3.5.3 `output_reducer.v`
@@ -578,7 +586,8 @@ Pipeline latencies quoted below are in clock cycles. "Issue" means the cycle in 
     - Baseline: `ic_read_en && ic_rd_req` reads the next line.
     - UMPS: `umps_unpacker` adds 1 cycle.
     - U-Tagging: a sequencer walks the line directory and merges IC lines with lines returned from DRAM, in their original order.
-  - **Replay dropout:** a second instance of `dropout_engine` (`u_replay_dropout`) sits on the replay stream, with `mcd_en = ic_read_en`. On `replay_mask_load` it pops a fresh mask, which applies MCD to the cached data for samples 2..S. Baseline replay latency is 2 cycles: BRAM 1 + dropout 1.
+  - **Replay dropout:** a second instance of `dropout_engine` (`u_replay_dropout`) sits on the replay stream, with `mcd_en = ic_read_en`. The cached map has C/PC channel tiles of `replay_tile_lines` (= H × W) lines each, and a fresh mask is popped on the first line of every tile (D8). Baseline replay latency is 2 cycles: BRAM 1 + dropout 1.
+  - **Directory size:** the U-Tagging line directory has `DIR_DEPTH` entries (default `RAM_DEPTH`; `bcnn_top` passes its own `RAM_DEPTH`).
   - **Reducer feed:** the reducer receives Stage 4 output when `is_final_layer && stage4_valid_in`, and is cleared on `run_start`.
 
 ---
@@ -586,66 +595,66 @@ Pipeline latencies quoted below are in clock cycles. "Issue" means the cycle in 
 ### Master Top-Level (`rtl/bcnn_top.v`)
 
 - **Path:** `rtl/bcnn_top.v`
-- **Purpose:** Chip-level integration of Stages 1–5 together with the layer-level **Controller** of Fig. 4.
-- **Paper reference:**
-  - Section III-A1, Fig. 4 (NNE + Bernoulli sampler + off-chip interface).
-  - Section III-A2 (layer-by-layer execution on one NNE).
-  - Section III-A4 (weight reuse).
-  - Section IV-A (overlapped sampling).
-  - Section IV-B (IC).
+- **Purpose:** Chip-level integration of Stages 1–5 together with the layer-level **Controller** of Fig. 4. The controller runs every layer from its descriptor.
+- **Paper reference:** Section III-A1, Fig. 4; Section III-A2 (layer-by-layer execution on one NNE); Section IV-A (overlapped sampling); Section IV-B (IC).
+- **Parameters:** `PC`, `PF`, `PV`, `RAM_DEPTH` (power of two), `WEIGHT_DEPTH`, `BIAS_DEPTH`, `IC_RAM_DEPTH` / `IC_ADDR_WIDTH`, `SC_DEPTH`, `MAX_POOL_W` and the package widths.
 - **Interface:**
-  - Control: `start_inference`, `busy`, `inference_done`.
-  - Network configuration: `total_layers_N`, `bayesian_layers_B`, `total_samples_S`.
-  - Per-layer geometry: `H`, `W`, `C_tiles`, `W_tiles`, `L_frames`, `KH`, `KW`, `KL`, `stride`, `mode_3d`.
-  - Per-layer operators: `relu_en`, `sc_en`, `pool_mode`, `quant_scale`, `quant_shift`, `quant_bias`.
-  - Data and weight streams: `dram_data_valid/ready/in`; `weight_push`, `weight_din`, `weight_full`.
-  - Other inputs: `sc_features_in`; `load_seed`, `seed_in`.
+  - Control: `start_inference`, `busy`, `inference_done`; network `total_layers_N`, `bayesian_layers_B`, `total_samples_S`.
+  - Host loading: `desc_wr_*` (descriptor table), `weight_wr_*` (weight memory, one bank and PC bytes per beat), `qparam_wr_*` (per-filter scale and bias).
+  - Weights-ready handshake: `wready_set`, `wready_layer`, `wready_clear`.
+  - Data: `dram_data_valid/ready/in` (input stream of PC bytes per beat; also the spill return path in replay layers).
+  - Sampler: `load_seed`, `seed_in`, `sampler_ready`.
   - Results: `mean_prediction`, `uncertainty_score`, `reduction_done`.
-  - Egress: `layer_features_out`, `layer_features_valid`, `layer_done`.
-  - `pool_win_done` and `pool_step` are generated internally rather than taken as ports (see below).
-  - UAMH control:
-    - UMPS: `umps_en`, `umps_thresh`.
-    - U-Tagging: `utag_en`, `utag_zero_thresh`, `utag_high_count_th`.
-    - Early exit: `early_exit_en`, `early_exit_thresh`, `early_exit_min_samples`.
-  - UAMH outputs:
-    - Cache usage: `ic_lines_cached`, `ic_bytes_used`.
-    - Spill egress: `ic_spill_data`, `ic_spill_valid`.
-    - U-Tagging telemetry: `high_u_cached_count`, `low_u_bypassed_count`, `current_line_u_tag`.
-    - Early-exit telemetry: `early_exit_triggered`, `samples_executed`.
-    - `eval_pending`: an early-exit decision is pending for the sample that just finished. The host pushes the next layer's weights only after it clears and `busy` is still high, otherwise a cancelled sample would leave a stale weight word behind.
-  - Parameters `IC_RAM_DEPTH` / `IC_ADDR_WIDTH` size the IC (defaults: the package macros). A smaller IC models a BRAM-constrained device; `tb_uamh_top.v` uses 8 rows.
+  - Egress and status: `layer_features_out`, `layer_features_valid` (only for layers with `egress` set), `layer_done`, `current_layer`, `current_sample`, `sc_overflow`.
+  - Counters: `perf_valid`, `perf_layer`, `perf_ingress_cycles`, `perf_compute_cycles`, `perf_stall_cycles`, `perf_prefetch_cycles`.
+  - UAMH control and telemetry: unchanged (UMPS, U-Tagging, early exit, spill egress, `eval_pending`).
+
+**Layer descriptor (160 bits, field LSBs in `bcnn_pkg.vh`):**
+
+| Field | Bits | Meaning |
+|---|---|---|
+| `H_IN`, `W_IN` | 16 + 16 | Input map size (as stored in the data bank) |
+| `H_OUT`, `W_OUT` | 16 + 16 | Conv output size (before pooling) |
+| `C_TILES`, `F_TILES` | 10 + 10 | C/PC and F/PF |
+| `KH`, `KW` | 4 + 4 | Kernel size |
+| `STRIDE` | 3 | Stride |
+| `PAD_T`, `PAD_B`, `PAD_L`, `PAD_R` | 4 × 3 | Zero padding per side |
+| `W_BASE`, `B_BASE` | 16 + 16 | First weight row; first scale/bias entry (multiple of PF) |
+| `SHIFT` | 5 | Requantizer shift |
+| `RELU_IN`, `RELU_OUT` | 1 + 1 | ReLU on the input (pre-activation) and on the output |
+| `POOL` | 2 | Bypass / max / avg |
+| `SC_WRITE`, `SC_ADD` | 1 + 1 | Store this layer's output in the SC buffer / add the SC buffer to it |
+| `REUSE` | 1 | Read the same input bank as the previous layer (no ingress) |
+| `EGRESS` | 1 | Send this layer's output on `layer_features_out` |
+| `PREFETCH` | 1 | This layer's input may be loaded while the previous layer computes |
 
 **Controller FSM (one pass per layer):**
 
 | State | Action |
 |---|---|
 | `S_IDLE` | Wait for `start_inference` (Stage 5 latches the configuration on the same edge). |
-| `S_LAYER` | If Stage 5 is no longer busy → `S_IDLE`. While Stage 5 has an early-exit decision pending (`eval_pending`), wait, so no further data or weights are fetched for a sample that may be cancelled. Otherwise select the input source: `src_replay = ic_read_en`. For a replay, first wait for a mask in the FIFO, then pulse `replay_mask_load`. Pulse `start_ingress`. |
-| `S_INGRESS` | Wait for `ingress_done`. |
-| `S_ARM` | For an MCD layer, wait for `mask_valid`. Toggle `ping_pong_sel` so the RAG reads the bank just written, then pulse `start_compute`. The same pulse is Stage 4's `mask_load`. |
-| `S_COMPUTE` | Wait for the RAG `layer_done` (last read issued). |
-| `S_DRAIN` | Wait `PIPE_DRAIN = PIPE_LATENCY + 1 = 8` cycles. `PIPE_LATENCY = 7` = BRAM 1 + MAC 1 + ACC 1 + QUANT 1 + RELU 1 + POOL 1 + DROPOUT 1. Then pulse `layer_done`. |
+| `S_LAYER` | If Stage 5 is no longer busy → `S_IDLE`. Wait while an early-exit decision is pending. For an IC replay layer, also wait until the mask FIFO holds one mask per channel tile. Then latch the descriptor of `layer_idx` into `cur`. If this layer was already prefetched → `S_INGRESS` (only waits for it to finish). If `REUSE` (and not a replay) → `S_ARM`. Otherwise start the ingress (from DRAM, or from the IC for a replay) → `S_INGRESS`. |
+| `S_INGRESS` | Wait for the ingress to finish. |
+| `S_ARM` | Wait for the layer's weights-ready flag and, for an MCD layer, for one mask per filter tile in the FIFO (capped at the FIFO size). Toggle `ping_pong_sel` unless the layer reuses the previous bank, then pulse `start_compute`. |
+| `S_COMPUTE` | In the first cycle, if the next layer has `PREFETCH` set (and is not `REUSE`, this layer is not N and not a replay), start its ingress into the free bank. Wait for the RAG `layer_done`. |
+| `S_DRAIN` | Wait `PIPE_DRAIN = PIPE_LATENCY + 4 = 11` cycles so the last window leaves Stage 4/5, then pulse `layer_done`. |
 | `S_ADVANCE` | Stage 5 advances its layer/sample on this edge → `S_LAYER`. |
 
 **Internal routing:**
 
-1. **Ingress source multiplexer (IC replay).**
-   - `src_replay = 0`: Stage 1 ingests `dram_data_in`.
-   - `src_replay = 1`, i.e. layer N−B+1 of samples 2..S: Stage 1 ingests `replay_features`. The ingress engine's `dram_ready` becomes `ic_rd_req`. Stage 5 blocks reads beyond the cached word count, so requests in flight past the end are harmless.
-   - During a replay layer, `dram_data_ready` reflects only Stage 5's `spill_req`. With U-Tagging off this is always 0, so the host sees no request. With U-Tagging on, the host answers each request with the next spilled line on `dram_data_in`.
-2. **Mask-pop arbitration.** `sampler_mask_pop = (ic_read_en && state != S_COMPUTE) ? replay_mask_pop : stage4_mask_pop`. The replay pop happens during the replay ingress and Stage 4's pop happens at the start of compute, so the two never collide. Arbitrating on the replay *phase* rather than on `ic_read_en` alone keeps Stage 4's pop available during the compute of layer N−B+1, which matters when B ≥ 2.
-3. **Weight reuse (Fig. 8 "flow back").**
-   - `single_step_window = (KH==1 && KW==1 && C_tiles==1 && (!mode_3d || KL==1))`.
-   - For a one-step window, the FIFO is popped once at the first read issue (`weight_first`), and the registered `dout` holds the word for the whole layer.
-   - Otherwise every `read_issue` pops one word, and the word is pushed back one cycle later (`recirc_push = weight_pop_d1 && !last_window_d1`). The reads of the last window do not recirculate, so the FIFO is empty at the end of the layer, ready for the next layer's weights.
-   - `wb_din` is the recirculated word when recirculating and the host's `weight_din` otherwise. The host must not push weights while a layer is computing.
-4. **Pooling window sequencer.** `pool_cnt` counts the PE output pixels of the current layer, modulo `POOL_WIN_SIZE`, and resets on `start_compute`. `pool_step = pool_cnt` and `pool_win_done = (pool_cnt == POOL_WIN_SIZE−1)`. These are cycle-level strobes the host cannot drive, so the Controller generates them.
-5. **Stage 2** runs with `sampler_en = 1`. Its FIFO fills ahead of use and pauses when full (Fig. 10).
-6. **Egress.** `layer_features_out` / `layer_features_valid` are Stage 4's (masked) output and go to DRAM. The host uses them as the next layer's input.
+1. **Ingress source.** `src_replay = 0`: Stage 1 ingests `dram_data_in`. `src_replay = 1` (layer N−B+1 of samples 2..S): Stage 1 ingests `replay_features` and its `dram_ready` becomes `ic_rd_req`. During a replay layer `dram_data_ready` only carries Stage 5's `spill_req`.
+2. **Weights and per-filter parameters.** The RAG gives `w_addr` with every read; the weight memory answers in the same cycle as the data bank. The filter tile is delayed two cycles and selects the quant-parameter row `b_base/PF + f_tile`, so scale and bias reach the quantizer with the accumulator result.
+3. **Dropout rescale (D13).** On a layer whose input was masked (`input_masked`, i.e. the layers after N−B), the requantizer uses `shift − N_LFSR`. This multiplies the result by $2^{N_{lfsr}} = 1/p$, the usual inverted-dropout scale, at no cost. The bias is not rescaled because the quantizer adds `bias << shift` first. The host must keep `shift ≥ N_LFSR` on such layers.
+4. **One mask per filter tile (D8).** Stage 4 pops a new mask word on the first pooled pixel of every filter tile (a tile has `H_out·W_out` pixels, or a quarter of that when pooling). The IC replay pops one word per channel tile of the cached map. Both follow the same order as the golden model.
+5. **Shortcut buffer (D7).** `wr_restart`/`wr_en` follow `start_compute` and the Stage 4 output of a `SC_WRITE` layer; `rd_restart`/`rd_next` follow `start_compute` and the PE output of a `SC_ADD` layer.
+6. **Pooling.** `layer_start = start_compute`, `pool_width = W_OUT`.
+7. **Mask-pop arbitration.** `sampler_mask_pop = (src_replay && state == S_INGRESS) ? replay_mask_pop : stage4_mask_pop`. The replay pops happen during the replay ingress, Stage 4's pops during compute.
+8. **Stage 2** runs with `sampler_en = 1`. Its FIFO fills ahead of use and pauses when full (Fig. 10).
+9. **Cycle counters.** From the cycle a layer is entered to its `layer_done`: `ingress` = cycles in `S_INGRESS` (ingress not hidden by prefetch), `compute` = `S_COMPUTE` + `S_DRAIN`, `stall` = `S_LAYER` + `S_ARM` (masks, weights, early-exit decision), `prefetch` = compute cycles during which the next layer was being loaded. They are latched with `layer_done` (`perf_valid`).
 
-**Width constraint:** a replayed word (`PF×PV×DATA_WIDTH`) is fed into the ingress port (`PC×DATA_WIDTH`), so the design requires $P_F \cdot P_V = P_C$. This holds for the default 64/1/64.
+**Width constraint:** a replayed IC line (`PF×PV×DATA_WIDTH`) is fed into the ingress port (`PC×DATA_WIDTH`), so replay needs $P_F \cdot P_V = P_C$. A layer output beat is also the next layer's input beat, so the host flow needs the same.
 
----
+**Host flow.** Write the descriptors, the weights and the per-filter parameters; set the weights-ready flag of each layer (all at once, or one by one while earlier layers run); load the seed; pulse `start_inference`; stream each layer's input when `dram_data_ready` is high; collect `layer_features_out`. Until an AXI master is added, **the host still moves layer outputs through DRAM**: the egress of layer L comes back as the input of the next DRAM-fed layer. Only the shortcut (SC buffer), the reused input (`REUSE`) and the cached layer N−B (IC) stay on chip.
 
 ## 4. UAMH Innovations (`rtl/UAMH/`)
 
@@ -760,209 +769,184 @@ A spilled line has to come back, otherwise replay would give layer N−B+1 fewer
 
 ## 5. Verification Suite & Results
 
-All testbenches are self-checking and print a final pass/fail banner. The Stage 5 and system testbenches tie every UAMH enable to 0, so they double as the "UAMH off = baseline" regression. Stimulus is driven on the **falling** clock edge; driving on the rising edge raced the DUT in early versions and hid timing bugs. The clock is `always #2.27 clk = ~clk` (4.54 ns, about 220 MHz). Every result below comes from a fresh `iverilog` build of the current sources.
+All testbenches are self-checking and end with a pass/fail banner. Stimulus is driven on the **falling** clock edge. The clock is `always #2.27 clk = ~clk` (4.54 ns, about 220 MHz). `python scripts/run_tests.py` builds and runs all of them (see Section 6); every number below is from that run.
 
-| # | Testbench | Test cases | Status | Key empirical result |
-|---|---|---|---|---|
-| 1 | `tb_stage1_top.v` | (1) DRAM ingress of a 4×4×64 map into Ping; (2) RAG traversal (3×3 kernel) and first read check; (3) weight FIFO push/pop and fan-out | **PASS** (0 errors) | First valid read = pixel (0,0): Ch0 = 0, Ch63 = 63; weight Filter 0/Ch 0 = 5 |
-| 2 | `tb_bernoulli_sampler.v` | (1) reset; (2&3) background generation and FIFO fill with back-pressure (`mask_full`); (4) FWFT pop of 5 words; (5) statistics over 4,096 bits; (6) seed reload | **PASS** (0 errors) | Pops in order `0xACE1BEEFCAFE1234`, `0x56789ABCDEF01357`, …, count 63 → 59; **p = 0.5007** (2051 / 4096 ones) |
-| 3 | `tb_processing_engine.v` | (1) reset; (2) 9-step window, 64 filters in parallel; (3) negative result with ReLU; (4) ReLU bypass | **PASS** (0 errors) | 576 / 8 = **72** on Filter 0 and Filter 63; ReLU → 0; bypass → **−72** |
-| 4 | `tb_functional_engine.v` | (1) reset; (2) SC addition and saturation; (3) 2×2 max pool; (4) 2×2 avg pool; (5) Stage 2 + Stage 4 filter-wise dropout | **PASS** (0 errors) | 20+15 = 35, 100+50 → **127**; max(10,45,30,22) = **45**; avg(12,24,36,48) = **30**; the same mask holds across 2 pixels (50, −30) with exactly 1 pop |
-| 5 | `tb_cache_reduction_engine.v` | (1) reset; (2) IC caching at layer N−B, sample 1 (N=3, B=1); (3) IC replay, raw and re-masked; (4) reduction over S=4; (5) second inference N=4, B=2, S=3 | **PASS** (0 errors) | Mean(10,20,30,40) = **25**, Var = **125**; Ch1 = −25/125; all 64 channels bit-exact; trace 1-2-3-4 \| 3-4 \| 3-4 → 8 layers vs 12 |
-| 6 | `tb_bcnn_top.v` | (1) reset; (2) layer 1 from DRAM; (3) layer 2 with IC caching and mask 1; (4) samples 2–3 replayed from IC; (5) reduction, layer count, DRAM traffic | **PASS** (0 errors) | **5 layers instead of 9**; **12 DRAM beats instead of 36**; mean and variance **bit-exact on all 64 channels**, all non-zero |
-| 7 | `tb_uamh_top.v` | (1) baseline parity, all innovations off; (2) UMPS; (3) U-Tagging with spill and replay; (4) early exit; (5) all three together | **PASS** (0 errors) | UMPS **2.00×**; U-Tagging spills 8 of 16 lines (6 with UMPS) and replays all of them in order; early exit after **7 of 10** and **5 of 10** samples; everything bit-exact against the golden models ([5.4](#54-unified-uamh-system-test-tb_uamh_topv)) |
+The system tests use **`scripts/dronet_golden.py`**, a bit-exact Python model of the hardware. It builds the network, picks random INT8 weights and per-filter scale/bias, chooses each layer's shift, reproduces the LFSR mask stream (with the warm-up) and the order in which masks are used, and writes the descriptor table, weight image, DRAM input stream, every expected egress beat, and the expected mean/variance after every sample. `test_benches/tb_dronet_top.v` plays the host: it loads everything, runs the inference, feeds the DRAM stream, returns spilled IC lines, and compares **every egress beat** and the final mean/variance.
 
-### 5.1 End-to-end system test (`tb_bcnn_top.v`) in detail
+| Test | Testbench | What it checks | Result |
+|---|---|---|---|
+| `stage1` | `tb_stage1_top.v` | Smart data buffer against 8 golden RAG cases (kernels 1–7, stride 1–4, padding on each side, row strips, several channel and filter tiles): address, pad, weight address, filter tile, `window_done` and the read data | **PASS**, 4222 reads exact |
+| `adder` | `tb_adder_tree.v` | Generic adder tree for PC = 3, 8, 16, 20, 32, 64; 500 random vectors and corner values each | **PASS** |
+| `params` | `tb_param_memories.v` | Weight memory (PC = PF = 16 and 64), quant parameter memory, descriptor table | **PASS** |
+| `stage2` | `tb_bernoulli_sampler.v` | 128-cycle warm-up, every popped word against a reference LFSR/SIPO model (77 words), back-pressure, flush and new warm-up on seed load, keep rate | **PASS** |
+| `stage3` | `tb_processing_engine.v` | Windows, ReLU, bypass, and per-filter scale/bias (Test 5) | **PASS** |
+| `stage4` | `tb_functional_engine.v` | SC add and saturation, 2×2 max/avg pool, filter-wise dropout, and raster pooling of a 6×100 map with random data and random valid gaps (150 outputs per mode) | **PASS** |
+| `scbuf` | `tb_sc_buffer.v` | Write/read order with gaps, rewind, restart, overflow flag | **PASS** |
+| `stage5` | `tb_cache_reduction_engine.v` | IC caching and replay, reduction, second inference | **PASS** |
+| `convnet` | `tb_dronet_top.v` | 5-layer conv net, 20×20, S = 4: strided 5×5, 1×1/2, reused input, 4 filter tiles in the cached layer, FC | **PASS**, 404 beats + mean/var exact, 9.4 k cycles |
+| `convnet_uamh` | same, `+umps +utag +early_exit` | UAMH paths on with a large IC | **PASS**, 100 lines in 1466 bytes |
+| `mini` | same | **Mini-DroNet**, 40×40, all 11 layers, 3 residual blocks, PC = PF = 16, B = 1, S = 4 | **PASS**, 440 beats + mean/var exact, 30.0 k cycles |
+| `mini_strips` | same, `+wstream +perf` | Layer 1 in 5 row strips, strips 2–5 prefetched; weights written during compute | **PASS**; strip ingress 1 cycle instead of 362; 19588 weight words written during compute |
+| `uamh_spill` | same, 16-line IC, `+utag +expect_spill` | 32 cached lines in a 16-line IC: 16 spilled and returned in order every sample | **PASS** |
+| `uamh_spill_umps` | same, `+umps +utag` | as above with UMPS | **PASS**, 16 lines in 248 bytes |
+| `uamh_ee` | S = 16, `+early_exit +ee_eps=300 +expect_ee` | Early exit taken, results exact over the samples run | **PASS**, exit after 6 of 16 |
+| `uamh_all` | S = 16, 16-line IC, all three | UMPS + U-Tagging + early exit together | **PASS**, 16 spilled, exit after 6 of 16 |
+| `full` (slow) | same, `+perf` | **Full DroNet 200×200**, layer 1 in 10 strips of 10 rows, S = 4 | **PASS**, 9640 beats + mean/var exact, 646 k cycles (2.9 ms at 220 MHz), about 9 minutes in Icarus |
 
-- **Network:** N = 3, B = 1, S = 3. The input is 2×2×64, and each layer is a 1×1 convolution with PF = 64 filters.
-  - Layer 1: conv + ReLU.
-  - Layer 2: conv + ReLU. This is layer N−B: it is cached in the IC buffer, and MCD is applied to its output.
-  - Layer 3: conv + 2×2 average pool, giving one 64-wide logit vector per sample.
-- **Host model:** the testbench is the host and DRAM. It streams each layer's input, which is the captured egress of the previous layer, and pushes one weight window per layer execution.
-- **Golden model:** a bit-exact reference of conv → quantize → saturate → ReLU → pool → mask runs alongside. It uses the masks actually popped from Stage 2, captured from the DUT hierarchy.
-- **Execution trace:** (s1, L1) → (s1, L2) → (s1, L3) → (s2, L3) → (s3, L3). This is $(N-B) + B\cdot S = 2 + 3 = 5$ layer executions instead of $N \cdot S = 9$. IC removed $(N-B)\cdot(S-1) = 4$ layer executions.
-- **IC contents:** after layer 2 the IC buffer holds the **unmasked** layer-2 output (4 words, checked word by word), while the DRAM egress carries mask 1 (`0xACE1BEEFCAFE1234`) from Stage 4.
-- **Replay samples:** samples 2 and 3 read **0 DRAM beats**. They use fresh masks from the replay dropout engine (`0x56789ABCDEF01357` and `0x986F7787C97A8D67`), with exactly 1 Stage 4 pop and 2 replay pops in total.
-- **DRAM traffic:** 12 input beats instead of 36 (3 of 9 layer executions read off-chip).
-- **Reduction:** `reduction_done = 1`. The mean and variance match the golden model **bit for bit on all 64 channels**, and every channel has a non-zero mean and variance (e.g. Ch0: mean 6, variance 40; Ch1: mean 9, variance 15). The monitors also check that `ic_write_en` is only ever high at (sample 1, layer N−B) and that `bypass_feature_extractor == (sample > 1)` throughout.
+The old system testbenches `tb_bcnn_top.v`, `tb_uamh_top.v` and `tb_benchmark.v` drove the removed per-layer ports and were deleted. Their checks are covered by the table above: the baseline flow by `convnet`/`mini`, the UAMH tests by `convnet_uamh` and the four `uamh_*` runs, and the benchmark by `scripts/run_hardware_benchmarks.py` (5.2). They remain in the git history of `base-UAMH`.
 
-### 5.2 Bugs found and fixed through verification
+### 5.1 Full DroNet run in detail
+
+- Layer 1 (5×5/2, pad 2, 32 filters = 2 tiles, max pool) runs as 10 strips of 10 conv rows. Each strip reads 21–22 input rows (with the halo) and has its own descriptor with its own top/bottom padding. Strips 2–10 are prefetched: their exposed ingress is 1 cycle, and 4600 cycles of loading are hidden behind each strip's compute.
+- The three residual blocks: 50×50×32 → 25×25×32 → 13×13×64 → 7×7×128. The shortcut stays in the SC buffer (1250 beats for block 1), and the 3×3/2 convolution reuses the shortcut's input bank.
+- Layer 20 (FC) is a 7×7 conv on the cached 7×7×128 map. Samples 2–4 skip layers 1–19 and replay the 392 cached lines with fresh masks (8 channel tiles, so 8 mask words per sample).
+- Cycle split: compute 631 k, exposed ingress 15 k, stall 46.
+
+### 5.2 Hardware benchmark (`scripts/run_hardware_benchmarks.py`)
+
+Case 3 is the paper baseline (UAMH off, IC sized for the cached map). Case 4 turns on UMPS, U-Tagging and early exit with half the IC. Both run the mini-DroNet with S = 16 and must pass bit-exact. Results are written to `data/hardware_benchmark_dronet.json`.
+
+| | Case 3 | Case 4 |
+|---|---|---|
+| Cycles | 31020 (141.0 µs) | 30457 (138.4 µs) |
+| Samples run | 16 | 6 (early exit) |
+| IC size | 512 bytes | 256 bytes |
+| Lines spilled | 0 | 16 |
+| Off-chip beats (in + egress + spill) | 2488 | 2574 |
+
+With B = 1, the Monte Carlo part of DroNet is only the FC layer, so early exit saves little time (1.8 %). The main gain on this network is the halved IC. The older ResNet-tile results in `data/hardware_benchmark.json` and `data/benchmark_report.md` were made with the old design and are kept unchanged.
+
+### 5.3 Bugs found and fixed through verification
 
 | Module | Bug | Fix |
 |---|---|---|
 | `pooling_unit_2d.v` | `[i*DW-1 +: DW]` slicing → X on channel 0 and misalignment elsewhere | `[i*DW +: DW]` plus explicit `$signed` |
 | `dropout_engine.v` | New mask per pixel, popped one cycle late | Filter-wise `mask_load` latch, combinational FWFT pop |
 | `read_addr_gen.v` | `window_done` always high; `re_b` misaligned with the address; last address never read | Read-aligned strobes; `window_done` only at window end; new `last_window` |
-| `smart_data_buffer.v` | Valid and `window_done` one cycle ahead of BRAM data | One-cycle delayed strobes; `read_issue` exported for the weight FIFO |
+| `smart_data_buffer.v` | Valid and `window_done` one cycle ahead of BRAM data | One-cycle delayed strobes |
 | `data_ingress_engine.v` | `ingress_done` never cleared | Cleared in IDLE |
 | `processing_unit.v` | `feature_valid` one cycle ahead of the ReLU output | `relu_valid` register |
 | `functional_engine.v` | No pre-dropout tap for IC | `premask_features_out` / `premask_valid_out` |
-| Stage 1/2/4 testbenches | Rising-edge stimulus races; Stage 2 read `mask_out` after the pop (counted empty-FIFO zeros, giving p = 0.23) | Falling-edge stimulus; read the head word, then pop for one cycle and wait for `mask_valid` |
-
-### 5.3 UAMH innovations — regression with the innovations off
-
-`tb_cache_reduction_engine.v` and `tb_bcnn_top.v` tie every UAMH enable to 0, and pass with **0 errors** after each innovation was added. Test 1 of `tb_uamh_top.v` repeats this check on a DUT built with the constrained IC. Together these confirm the bypass paths.
-
-During development, each innovation was also checked on its own at Stage 5 level with standalone simulations kept outside the repository: UMPS line packing (1.28× on mixed data, lines spanning two rows), U-Tagging admission and spill-replay order, and the early-exit decision for ε = 4 and ε = 40. `tb_uamh_top.v` now covers all of these at system level.
-
-### 5.4 Unified UAMH system test (`tb_uamh_top.v`)
-
-**Purpose:** validate the three innovations on the complete chip (`bcnn_top.v`), first individually and then together, against bit-exact golden models.
-
-**DUT:** `bcnn_top #(.IC_RAM_DEPTH(8), .IC_ADDR_WIDTH(3))`, a **512-byte IC** (8 full-length lines) that makes memory pressure reachable.
-
-**Networks:**
-
-| Network | Shape | Layers | Used by |
-|---|---|---|---|
-| A | N = 3, B = 1, 2×2×64 input | the three 1×1 conv layers of `tb_bcnn_top.v`; layer 3 ends in a global 2×2 average pool. The 4 cached lines always fit the IC | Tests 1, 2, 4 |
-| B | N = 4, B = 2, 4×4×64 input | layers 1–2 are identity 1×1 convolutions, so the input image directly sets each of the **16 cached lines**: 6 high-activity (H), 5 low-activity (L), 5 flat (Z), in the order H L Z H L H Z L Z H Z L H Z L H. Layer 3 pools 16 → 4 pixels, layer 4 pools 4 → 1 | Tests 3, 5 |
-
-**Host and DRAM model:**
-- Streams each layer's input (the captured egress of the previous layer) and pushes one weight window per layer execution.
-- **Spill return:** stores every `ic_spill_valid` beat in `dram_spill_mem` in order. During replay layers, whenever `dram_data_ready` requests a line, it returns the next stored one on `dram_data_in` with `dram_data_valid`.
-- **Weight pacing:** after each `layer_done` it waits for `eval_pending` to clear, and pushes the next layer's weights only if `busy` shows another layer will run. A monitor flags any layer whose compute starts before its weights are present.
-
-**Checks** (every test, on top of the per-test criteria below):
-1. **Every executed (sample, layer) step** matches a golden conv → quantize → ReLU → pool → MCD model, using the dropout masks actually popped from Stage 2. Masks are captured per (sample, layer) from Stage 4 pops and replay pops.
-2. **Every replayed line** equals the unmasked layer N−B output under that sample's replay mask. This covers UMPS unpacking and spilled lines returned from DRAM.
-3. **Off-chip traffic per layer:** DRAM input beats for normal layers; spill returns (and no normal DRAM beats) for replay layers.
-4. **Telemetry:** `ic_lines_cached`, `ic_bytes_used`, `high_u_cached_count` and `low_u_bypassed_count` match a golden UMPS / U-Tagging admission model.
-5. **Early exit:** the exit point, `samples_executed`, `early_exit_triggered`, and the final mean and variance (divided by $s_{actual}$) match a golden convergence model. Exactly one `inference_done` pulse.
-6. **Non-degenerate prediction:** at least half of the 64 channels have non-zero variance, so the masks demonstrably shape the output.
-
-**Results** (all PASS, 0 errors):
-
-| Test | Settings | Criteria | Measured |
-|---|---|---|---|
-| 1 Baseline parity | all off; network A; S = 3 | (N−B) + B·S layers, no spills, no compression, bit-exact | 5 layers (naive 9); 4 lines in 256 bytes; Ch0 mean 6 / var 40; 64/64 channels non-zero |
-| 2 UMPS | `umps_en = 1`, τ = 16; network A with small layer-2 activations; S = 3 | ≥ 50 % of cached channels fit INT4; `ic_bytes_used < ic_lines_cached × 64` and ≥ 1.25×; replay bit-exact | 256/256 channels fit INT4; 4 lines in **128 bytes** (**2.00×**); 8 replayed lines unpacked bit-exact |
-| 3 U-Tagging | `utag_en = 1`; network B; S = 3 | `low_u_bypassed_count > 0`, `high_u_cached_count > 0`, spills > 0, all lines replayed in order with distinct per-sample masks | 8 lines kept (512 bytes), **8 spilled**; high_u_cached = 3, low_u_bypassed = 5; 32 replayed lines checked (16 per replay sample, 8 of them returned from DRAM); 57/64 channels non-zero |
-| 4 Early exit | `early_exit_en = 1`, ε = 40, $S_{min}$ = 4; network A; S = 10 | `early_exit_triggered = 1`, `samples_executed < 10`, `reduction_done` already high at `inference_done`, results exact over $s_{actual}$ | exit after **7 of 10** samples (9 layers instead of 12); Ch0 mean 8 / var 38; 64/64 channels non-zero |
-| 5 All three | all on; network B; S = 10 | compression, fewer spills than Test 3, U-Tagging counters active, early exit taken | 10 lines in **454 bytes** (640 uncompressed); **6 spills vs 8** in Test 3; high_u_cached = 4, low_u_bypassed = 4; exit after **5 of 10** samples (12 layers instead of 22) |
-
-**How the data was chosen:** the dropout masks are consecutive 64-bit words of the LFSR stream, consumed in a fixed order. The layer shifts were therefore tuned with a Python model of that exact mask sequence, so that the predictions are non-trivial and Tests 4 and 5 converge before S. The testbench itself verifies against its own Verilog golden models, not against those Python numbers.
-
-**Run time:** about 10–15 minutes on a desktop PC. The full chip has 4,096 weight FIFOs and 4,096 multipliers, which dominate simulation time. The waveform file `sim/uamh_top_simulation.vcd` is about 156 MB; run with `+nodump` to skip it.
-
----
+| `bernoulli_sampler.v` | The first 128 mask bits were the seed | 128-cycle warm-up and `sampler_ready` (D14) |
+| `bcnn_top.v` | A dropped-out input was not rescaled | Shift − N_LFSR on masked-input layers (D13) |
+| Golden model | Strip halo 2 rows too tall; each strip had its own shift | Last input row 2o+2; one shift per conv |
 
 ## 6. Build, Simulation & Toolchain Guide
 
 ### 6.1 Prerequisites (Windows)
 
-1. **Icarus Verilog** 11 or later (`iverilog`, `vvp` on `PATH`). The Windows installer from bleyer.org/icarus adds both.
-2. **GTKWave** (bundled with the Icarus Windows installer) or **Surfer** (`surfer.exe`) to view waveforms.
-3. Run every command from the **repository root** (`BCNN_Accelerator\`). `-I rtl` resolves `` `include "bcnn_pkg.vh" `` and `-g2005-sv` selects the language level used throughout.
-4. The `sim\stage1` … `sim\stage5` folders must exist; they are in the repository. Each testbench writes its VCD there.
+1. **Icarus Verilog** 11 or later (`iverilog`, `vvp` on `PATH`). The Windows installer from bleyer.org/icarus adds both. Version 12/13 devel builds also work.
+2. **Python 3** with **numpy** (for the golden model and the regression runner).
+3. **GTKWave** (bundled with the Icarus Windows installer) or **Surfer** to view waveforms.
+4. Run every command from the **repository root** (`BCNN-UAMH\`). `-I rtl` resolves `` `include "bcnn_pkg.vh" `` and `-g2005-sv` selects the language level used throughout. All outputs go to `sim\` (ignored by git); the runner creates the folders it needs.
 
-### 6.2 Compile and run (Windows `cmd`)
+### 6.2 Run everything (Windows `cmd`)
 
-**Stage 1 — Smart buffers**
 ```bat
-iverilog -I rtl -g2005-sv -o sim/stage1/stage1_sim.out rtl/stage1_buffers/ram_bank.v rtl/stage1_buffers/tree_fanout.v rtl/stage1_buffers/crossbar_switch.v rtl/stage1_buffers/data_ingress_engine.v rtl/stage1_buffers/read_addr_gen.v rtl/stage1_buffers/weight_fifo.v rtl/stage1_buffers/smart_data_buffer.v rtl/stage1_buffers/smart_weight_buffer.v test_benches/tb_stage1_top.v
-vvp sim/stage1/stage1_sim.out
+python scripts\run_tests.py
 ```
 
-**Stage 2 — Bernoulli sampler**
+This builds and runs every test of Section 5 except the slow 200×200 run (about 3 minutes in total) and prints one PASS/FAIL line per test. Logs are in `sim\regress\<name>.log`. Other forms:
+
 ```bat
-iverilog -I rtl -g2005-sv -o sim/stage2/stage2_sim.out rtl/stage2_sampler/lfsr_128bit.v rtl/stage2_sampler/sipo_shift_reg.v rtl/stage2_sampler/mask_fifo.v rtl/stage2_sampler/bernoulli_sampler.v test_benches/tb_bernoulli_sampler.v
-vvp sim/stage2/stage2_sim.out
+python scripts\run_tests.py --list
+python scripts\run_tests.py mini uamh_all
+python scripts\run_tests.py full
+python scripts\run_tests.py --all
+python scripts\run_hardware_benchmarks.py
 ```
 
-**Stage 3 — Processing engine**
+`full` is the 200×200 DroNet (about 9 minutes). `--all` runs everything including `full`. `run_hardware_benchmarks.py` adds `--full` for the 200×200 workload.
+
+### 6.3 Run one system test by hand (Windows `cmd`)
+
+`rtl\rtl_files.f` lists every RTL source of `bcnn_top`, so no wildcards are needed:
+
 ```bat
-iverilog -I rtl -g2005-sv -o sim/stage3/stage3_sim.out rtl/stage3_pe_array/multiplier_array.v rtl/stage3_pe_array/adder_tree.v rtl/stage3_pe_array/mac_unit.v rtl/stage3_pe_array/accumulator_32bit.v rtl/stage3_pe_array/linear_quantizer.v rtl/stage3_pe_array/relu_unit.v rtl/stage3_pe_array/processing_unit.v rtl/stage3_pe_array/processing_engine.v test_benches/tb_processing_engine.v
-vvp sim/stage3/stage3_sim.out
+python scripts\dronet_golden.py --preset mini --out sim/dronet_mini
+iverilog -I rtl -I sim/dronet_mini -g2005-sv -o sim/dronet_mini/tb.out -c rtl/rtl_files.f test_benches/tb_dronet_top.v
+vvp -n sim/dronet_mini/tb.out +nodump
 ```
 
-**Stage 4 — Functional & dropout engine** (uses Stage 2 for real masks)
+Golden model options: `--preset mini|full|convnet`, `--H/--W` (custom size), `--strip-rows N` (layer 1 in strips of N conv rows, N even), `--S`, `--B`, `--seed`, `--rng`, `--ic-depth N` (force a small IC), `--pc/--pf`. The folder gets `tb_cfg.vh`, the hex files and `layers.txt` (one line per hardware layer plus the expected results).
+
+Testbench plusargs: `+nodump`, `+umps`, `+utag`, `+early_exit`, `+ee_eps=<n>` (default 60), `+wstream` (weights written during the run), `+perf` (per-layer cycle counters), `+expect_ee`, `+expect_spill`.
+
+### 6.4 Unit tests by hand (Windows `cmd`)
+
 ```bat
-iverilog -I rtl -g2005-sv -o sim/stage4/stage4_sim.out rtl/stage2_sampler/lfsr_128bit.v rtl/stage2_sampler/sipo_shift_reg.v rtl/stage2_sampler/mask_fifo.v rtl/stage2_sampler/bernoulli_sampler.v rtl/stage4_functional/sc_addition_unit.v rtl/stage4_functional/pooling_unit_2d.v rtl/stage4_functional/dropout_engine.v rtl/stage4_functional/functional_engine.v test_benches/tb_functional_engine.v
-vvp sim/stage4/stage4_sim.out
+python scripts\dronet_golden.py --rag-test --out sim/rag_test
+iverilog -I rtl -I sim/rag_test -g2005-sv -o sim/stage1.out rtl/stage1_buffers/ram_bank.v rtl/stage1_buffers/tree_fanout.v rtl/stage1_buffers/crossbar_switch.v rtl/stage1_buffers/data_ingress_engine.v rtl/stage1_buffers/read_addr_gen.v rtl/stage1_buffers/weight_memory.v rtl/stage1_buffers/smart_data_buffer.v test_benches/tb_stage1_top.v
+vvp -n sim/stage1.out
 ```
 
-**Stage 5 — Cache & reduction engine** (reuses `dropout_engine.v` for replay; needs the six UAMH modules)
 ```bat
-iverilog -I rtl -g2005-sv -o sim/stage5/stage5_sim.out rtl/stage4_functional/dropout_engine.v rtl/UAMH/variance_analyzer.v rtl/UAMH/umps_packer.v rtl/UAMH/umps_unpacker.v rtl/UAMH/uncertainty_tagger.v rtl/UAMH/u_tag_manager.v rtl/UAMH/convergence_monitor.v rtl/stage5_cache_reduction/ic_buffer.v rtl/stage5_cache_reduction/mc_sample_controller.v rtl/stage5_cache_reduction/output_reducer.v rtl/stage5_cache_reduction/cache_reduction_engine.v test_benches/tb_cache_reduction_engine.v
-vvp sim/stage5/stage5_sim.out
+iverilog -I rtl -g2005-sv -o sim/stage2.out rtl/stage2_sampler/lfsr_128bit.v rtl/stage2_sampler/sipo_shift_reg.v rtl/stage2_sampler/mask_fifo.v rtl/stage2_sampler/bernoulli_sampler.v test_benches/tb_bernoulli_sampler.v
+vvp -n sim/stage2.out
 ```
 
-**Master top — full system** (about 1 minute; the 4,096 weight FIFOs dominate run time)
 ```bat
-iverilog -I rtl -g2005-sv -o sim/bcnn_top_sim.out rtl/stage1_buffers/ram_bank.v rtl/stage1_buffers/tree_fanout.v rtl/stage1_buffers/crossbar_switch.v rtl/stage1_buffers/data_ingress_engine.v rtl/stage1_buffers/read_addr_gen.v rtl/stage1_buffers/weight_fifo.v rtl/stage1_buffers/smart_data_buffer.v rtl/stage1_buffers/smart_weight_buffer.v rtl/stage2_sampler/lfsr_128bit.v rtl/stage2_sampler/sipo_shift_reg.v rtl/stage2_sampler/mask_fifo.v rtl/stage2_sampler/bernoulli_sampler.v rtl/stage3_pe_array/multiplier_array.v rtl/stage3_pe_array/adder_tree.v rtl/stage3_pe_array/mac_unit.v rtl/stage3_pe_array/accumulator_32bit.v rtl/stage3_pe_array/linear_quantizer.v rtl/stage3_pe_array/relu_unit.v rtl/stage3_pe_array/processing_unit.v rtl/stage3_pe_array/processing_engine.v rtl/stage4_functional/sc_addition_unit.v rtl/stage4_functional/pooling_unit_2d.v rtl/stage4_functional/dropout_engine.v rtl/stage4_functional/functional_engine.v rtl/UAMH/variance_analyzer.v rtl/UAMH/umps_packer.v rtl/UAMH/umps_unpacker.v rtl/UAMH/uncertainty_tagger.v rtl/UAMH/u_tag_manager.v rtl/UAMH/convergence_monitor.v rtl/stage5_cache_reduction/ic_buffer.v rtl/stage5_cache_reduction/mc_sample_controller.v rtl/stage5_cache_reduction/output_reducer.v rtl/stage5_cache_reduction/cache_reduction_engine.v rtl/bcnn_top.v test_benches/tb_bcnn_top.v
-vvp sim/bcnn_top_sim.out
+iverilog -I rtl -g2005-sv -o sim/stage3.out rtl/stage3_pe_array/multiplier_array.v rtl/stage3_pe_array/adder_tree.v rtl/stage3_pe_array/mac_unit.v rtl/stage3_pe_array/accumulator_32bit.v rtl/stage3_pe_array/linear_quantizer.v rtl/stage3_pe_array/relu_unit.v rtl/stage3_pe_array/processing_unit.v rtl/stage3_pe_array/processing_engine.v rtl/stage3_pe_array/quant_param_memory.v test_benches/tb_processing_engine.v
+vvp -n sim/stage3.out
 ```
 
-**Unified UAMH testbench** (about 10–15 minutes; `+nodump` skips the 156 MB waveform file)
 ```bat
-iverilog -I rtl -g2005-sv -o sim/uamh_top_sim.out rtl/stage1_buffers/*.v rtl/stage2_sampler/*.v rtl/stage3_pe_array/*.v rtl/stage4_functional/*.v rtl/stage5_cache_reduction/*.v rtl/UAMH/*.v rtl/bcnn_top.v test_benches/tb_uamh_top.v
-vvp sim/uamh_top_sim.out
+iverilog -I rtl -g2005-sv -o sim/stage4.out rtl/stage2_sampler/lfsr_128bit.v rtl/stage2_sampler/sipo_shift_reg.v rtl/stage2_sampler/mask_fifo.v rtl/stage2_sampler/bernoulli_sampler.v rtl/stage4_functional/sc_addition_unit.v rtl/stage4_functional/pooling_unit_2d.v rtl/stage4_functional/dropout_engine.v rtl/stage4_functional/sc_buffer.v rtl/stage4_functional/functional_engine.v test_benches/tb_functional_engine.v
+vvp -n sim/stage4.out
 ```
-If your shell does not expand the `*.v` wildcards, use the explicit file list of the master-top command above with `test_benches/tb_uamh_top.v` in place of `tb_bcnn_top.v`.
 
-Shorter equivalent for the system build: `iverilog -I rtl -g2005-sv -o sim/bcnn_top_sim.out rtl/stage1_buffers/*.v rtl/stage2_sampler/*.v rtl/stage3_pe_array/*.v rtl/stage4_functional/*.v rtl/UAMH/*.v rtl/stage5_cache_reduction/*.v rtl/bcnn_top.v test_benches/tb_bcnn_top.v`. The wildcards are expanded by Git Bash or PowerShell; plain `cmd` needs the explicit list above.
+```bat
+iverilog -I rtl -g2005-sv -o sim/stage5.out rtl/stage4_functional/dropout_engine.v rtl/UAMH/variance_analyzer.v rtl/UAMH/umps_packer.v rtl/UAMH/umps_unpacker.v rtl/UAMH/uncertainty_tagger.v rtl/UAMH/u_tag_manager.v rtl/UAMH/convergence_monitor.v rtl/stage5_cache_reduction/ic_buffer.v rtl/stage5_cache_reduction/mc_sample_controller.v rtl/stage5_cache_reduction/output_reducer.v rtl/stage5_cache_reduction/cache_reduction_engine.v test_benches/tb_cache_reduction_engine.v
+vvp -n sim/stage5.out
+```
 
-Each run ends with a banner such as `ALL BCNN_TOP SYSTEM TEST CASES PASSED PERFECTLY! (0 ERRORS)`. On failure, it ends with `TESTBENCH COMPLETED WITH n ERRORS.` and prints `[ERROR]` lines naming the channel, word and expected value.
+The other unit tests (`tb_adder_tree.v`, `tb_param_memories.v`, `tb_sc_buffer.v`) build the same way from the module they test; the exact file lists are in `scripts/run_tests.py`.
 
-### 6.3 Waveforms
+Each run ends with a banner such as `ALL DRONET SYSTEM TEST CASES PASSED PERFECTLY! (0 ERRORS)`. On failure it ends with `TESTBENCH COMPLETED WITH n ERRORS.` and prints `[ERROR]` lines (for the system test: the beat, sample, layer, filter, value and expected value).
+
+### 6.5 Waveforms
 
 | Testbench | VCD file |
 |---|---|
-| Stage 1 | `sim/stage1/stage1_simulation.vcd` |
-| Stage 2 | `sim/stage2/stage2_simulation.vcd` |
-| Stage 3 | `sim/stage3/stage3_simulation.vcd` |
-| Stage 4 | `sim/stage4/stage4_simulation.vcd` |
-| Stage 5 | `sim/stage5/stage5_simulation.vcd` |
-| Top | `sim/bcnn_top_simulation.vcd` |
-| UAMH unified | `sim/uamh_top_simulation.vcd` |
+| Stage 2 / 3 / 4 / 5 | `sim/stage2/stage2_simulation.vcd` … `sim/stage5/stage5_simulation.vcd` |
+| System (`tb_dronet_top.v`, without `+nodump`) | `sim/dronet_top_simulation.vcd` (top-level signals only) |
 
 ```bat
 gtkwave sim/stage5/stage5_simulation.vcd
-surfer sim/bcnn_top_simulation.vcd
+surfer sim/dronet_top_simulation.vcd
 ```
 
-Useful signals in the system waveform:
-- **Controller:** `dut.state`, `dut.src_replay`, `dut.ping_pong_sel`.
-- **Stage 5 indices:** `dut.u_stage5.u_mc_ctrl.sample_idx`, `dut.u_stage5.u_mc_ctrl.layer_idx`.
-- **Stage 1 strobes:** `dut.s1_read_issue`, `dut.s1_re_b_valid`, `dut.s1_window_done`.
-- **Stage 3 / 4 outputs:** `dut.pe_features_valid`, `dut.premask_valid`, `layer_features_valid`.
-- **Masks and IC:** `dut.sampler_mask_pop`, `dut.u_stage5.ic_wr`, `dut.u_stage5.ic_rd`.
-- **Results:** `reduction_done`.
-- **UAMH:** `dut.u_stage5.umps_on`, `dut.u_stage5.utag_on`, `dut.u_stage5.mgr_admit`, `dut.u_stage5.mgr_spill`, `dut.u_stage5.u_reducer.state`, `dut.s5_eval_pending`, `samples_executed`.
+Useful signals in the system: `dut.state`, `dut.cur` (descriptor of the running layer), `dut.src_replay`, `dut.ping_pong_sel`, `dut.pf_issued`, `dut.s1_read_issue`, `dut.s1_w_addr`, `dut.s1_f_tile`, `dut.pe_features_valid`, `dut.premask_valid`, `dut.stage4_mask_load`, `dut.sampler_mask_count`, `dut.u_stage5.u_mc_ctrl.sample_idx`, `dut.u_stage5.u_mc_ctrl.layer_idx`, `reduction_done`.
 
-Icarus does not dump memory arrays by default. Read BRAM contents through hierarchical references in a testbench, as `tb_bcnn_top.v` does with `dut.u_stage5.u_ic_buffer.mem[...]`.
+### 6.6 Writing new tests
 
-### 6.4 Writing new tests
-
-- Drive inputs on `@(negedge clk)` and sample DUT outputs at the falling edge, or inside `always @(posedge clk)` monitors, which see pre-update values.
+- Drive inputs on `@(negedge clk)` and sample DUT outputs at the falling edge, or inside `always @(posedge clk)` monitors.
 - The Stage 2 FIFO is FWFT: read `mask_out` first, then pop for exactly one cycle, and only when `mask_valid` is high.
-- At the top level, push a layer's weights between `layer_done` and the start of that layer's compute, never during compute.
-- Tie unused UAMH inputs to sized constants (e.g. a `localparam [SAMPLE_CNT_WIDTH-1:0]` for `MIN_SAMPLES_EXIT`) to avoid port-width warnings.
+- For a new network, add a builder to `scripts/dronet_golden.py` (a list of hardware layer dicts) and reuse `tb_dronet_top.v` unchanged.
+- Set a layer's weights-ready flag only after all its weights are written, and do not overwrite the weights of a layer that may still run (the MC samples rerun layers N−B+1..N).
 - With U-Tagging on, the host must store `ic_spill_data` beats in order and, during replay layers, answer each `dram_data_ready` with the next stored line.
-
----
 
 ## 7. Known Limitations & Deviations from the Paper
 
 | Area | Current behaviour | Paper / general requirement |
 |---|---|---|
-| Filter tiling | No F/PF loop in the RAG; one layer computes at most PF filters | Algorithm 1 line 2 tiles F by PF |
-| Padding and stride | No zero padding; output loop bounds use the input H × W_tiles, so the verified case is 1×1, stride 1 | General convolution geometry |
-| Vector parallelism | Ingress writes the same beat to all PV groups; the crossbar is an identity route | Fig. 6/7 distribute pixels across PV bank groups and realign them |
-| Adder tree | Six explicit levels, so it requires PC = 64 | $\log_2 P_C$ levels for any $P_C$ |
-| DSP packing | Not hand-packed; left to synthesis | Two INT8 multipliers per DSP (Section V-B) |
-| Pooling | 4 *consecutive* pixels form one window, which is a true 2×2 window only when the map is 2 pixels wide; 3D pooling and the SC/Pool buffer are not integrated | Section III-B3, Fig. 9 buffer |
-| Shortcut source | `sc_features_in` is a top-level port | SC buffer caching the layer input (Fig. 9) |
-| Layer drain | Fixed `PIPE_DRAIN` of 8 cycles, matching the current pipeline depth | Must be updated if any pipeline stage is added |
-| Reducer | One output vector per sample; integer mean and variance | The paper reports aPE / ECE on softmax probabilities |
-| Width coupling | Replay requires PF × PV = PC | — |
-| LFSR start-up | The first 128 bits after reset or seed load equal the seed | Load a seed and discard 128 bits for production MC runs |
-| Weight push | The host must not push weights while a layer is computing (recirculation shares the push port) | — |
-| Clock | 220 MHz in the RTL headers and testbenches | 225 MHz achieved on Arria 10 SX660 (Section VI-A) |
-| UMPS geometry | Requires `DATA_WIDTH = 2 × INT4_WIDTH` and an even, power-of-two PF × PV | — |
-| UMPS criterion | Per-pixel magnitude, lossless INT4 only (no lossy rescaling) | — |
-| U-Tagging eviction | Resident lines are never evicted; a HIGH line arriving at a full IC is spilled (and still replayed correctly) | — |
-| U-Tagging spill protocol | The host must accept every spill beat (no back-pressure) and return spilled lines in order | — |
+| Off-chip data movement | **The host still moves layer outputs through DRAM** until an AXI master is added: the egress of a layer comes back as the input of the next DRAM-fed layer. Only the shortcut, a reused input and the cached layer N−B stay on chip | The paper's NNE reads and writes DRAM itself |
+| Prefetch | Only for layers whose input does not depend on the previous layer (layer-1 row strips). Other layers wait for their full ingress | — |
+| Vector parallelism | Only PV = 1. Ingress writes the same beat to all PV groups; the crossbar is an identity route | Fig. 6/7 distribute pixels across PV bank groups |
+| 3D convolution | Removed with the new RAG (no KL / frame loop) | Section III-B (3D CNNs) |
+| Kernel and stride | Kernels 1..7 and strides 1..4 are verified (fields allow up to 15 and 7) | — |
+| Data bank size | A layer's whole input must fit `RAM_DEPTH` beats (one bank set); larger first layers must use row strips | — |
+| Pooling | 2×2 stride 2 only, on an even conv output; rows up to `MAX_POOL_W` | Other pool sizes |
+| Shortcut | One SC buffer (one block at a time); the adding layer must produce its outputs in the same order and number as the shortcut layer | Fig. 9 |
+| Masks | The FIFO must hold the masks of a layer before it starts (capped at 64 words); the sampler refills one word in PF cycles | — |
+| D13 rescale | Applied as `shift − N_LFSR`; the host must keep `shift ≥ N_LFSR` on layers after N−B | Inverted dropout |
+| Width coupling | Replay and the host flow need PF × PV = PC | — |
+| IC without U-Tagging | The IC must hold the whole cached map; if it does not and U-Tagging is off, replay waits forever | — |
+| Adder tree / DSP | Combinational tree, no DSP packing | Two INT8 multipliers per DSP (Section V-B) |
+| Layer drain | Fixed `PIPE_DRAIN` of 11 cycles | Must be updated if a pipeline stage is added |
+| Reducer | One output vector per sample (the final layer must give exactly one beat); integer mean and variance; no sigmoid/softmax | The paper reports aPE / ECE on probabilities |
+| Clock | 220 MHz in the testbenches; no synthesis was run in this work | 225 MHz on Arria 10 SX660 (Section VI-A) |
+| UMPS | Requires `DATA_WIDTH = 2 × INT4_WIDTH` and an even, power-of-two PF × PV; lossless INT4 only | — |
+| U-Tagging | Resident lines are never evicted; the host must accept every spill beat and return spilled lines in order | — |
 | Early-exit overhead | About 40 cycles per sample spent waiting for the decision, only when enabled | — |
-| UAMH verification | `tb_uamh_top.v` covers 1×1 convolutions with up to 4 layers and 16-pixel maps, and a single host spill / return protocol | Larger kernels and maps inherit the RAG and pooling limits above |
+| Old benchmark suite | `scripts/export_resnet_hex.py`, `evaluate_cpu_bcnn.py` and `generate_benchmark_summary.py` still describe the old ResNet-tile workload; `tb_benchmark.v` was removed | — |

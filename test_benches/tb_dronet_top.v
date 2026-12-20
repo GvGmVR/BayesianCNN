@@ -24,6 +24,9 @@
 // +wstream: the host writes each layer's weights after start_inference,
 // while earlier layers compute, and sets that layer's weights-ready flag.
 // +perf: print the per-layer cycle counters (totals are always printed).
+// +ee_eps=<n>: early-exit tolerance on the variance change (default 60).
+// +expect_ee: fail unless early exit was taken; +expect_spill: fail unless
+// U-Tagging spilled lines to the host and replayed them.
 //==============================================================================
 `include "bcnn_pkg.vh"
 `include "tb_cfg.vh"
@@ -42,7 +45,8 @@ module tb_dronet_top;
     localparam ICD = `TB_IC_DEPTH;
     localparam ICW = $clog2(ICD);
     localparam [SW-1:0] EE_MIN = 3;
-    localparam [`EARLY_EXIT_THRESH_WIDTH-1:0] EE_EPS = 16'd60;
+    reg [`EARLY_EXIT_THRESH_WIDTH-1:0] ee_eps;     // +ee_eps=<n>, default 60
+    integer ee_eps_arg;
     localparam [$clog2(PF+1)-1:0] UTAG_HIGH_TH = PF/4;
 
     reg clk, rst_n;
@@ -109,7 +113,7 @@ module tb_dronet_top;
         .load_seed(load_seed), .seed_in(seed_in), .sampler_ready(sampler_ready),
         .umps_en(umps_en), .umps_thresh(8'sd16),
         .utag_en(utag_en), .utag_zero_thresh(8'sd4), .utag_high_count_th(UTAG_HIGH_TH),
-        .early_exit_en(early_exit_en), .early_exit_thresh(EE_EPS), .early_exit_min_samples(EE_MIN),
+        .early_exit_en(early_exit_en), .early_exit_thresh(ee_eps), .early_exit_min_samples(EE_MIN),
         .mean_prediction(mean_prediction), .uncertainty_score(uncertainty_score), .reduction_done(reduction_done),
         .layer_features_out(layer_features_out), .layer_features_valid(layer_features_valid),
         .layer_done(layer_done), .current_layer(current_layer), .current_sample(current_sample),
@@ -133,7 +137,7 @@ module tb_dronet_top;
 
     // U-Tagging spill store (host DRAM), returned in order on request
     reg [(PF*DW)-1:0] spill_mem [0:4095];
-    integer spill_wr, spill_rd;
+    integer spill_wr, spill_rd, spill_ret_total;
 
     integer error_count, in_ptr, out_ptr, i, k, f, cyc, layers_run;
     integer exp_s;
@@ -159,7 +163,10 @@ module tb_dronet_top;
 
     always @(posedge clk) begin
         if(rst_n && dram_data_valid && dram_data_ready) begin
-            if(dut.src_replay) spill_rd = spill_rd + 1;
+            if(dut.src_replay) begin
+                spill_rd = spill_rd + 1;
+                spill_ret_total = spill_ret_total + 1;
+            end
             else in_ptr = in_ptr + 1;
         end
         if(rst_n && ic_spill_valid) begin
@@ -266,7 +273,9 @@ module tb_dronet_top;
         umps_en = $test$plusargs("umps");
         utag_en = $test$plusargs("utag");
         early_exit_en = $test$plusargs("early_exit");
-        error_count = 0; in_ptr = 0; out_ptr = 0; layers_run = 0; spill_wr = 0; spill_rd = 0;
+        if(!$value$plusargs("ee_eps=%d", ee_eps_arg)) ee_eps_arg = 60;
+        ee_eps = ee_eps_arg;
+        error_count = 0; in_ptr = 0; out_ptr = 0; layers_run = 0; spill_wr = 0; spill_rd = 0; spill_ret_total = 0;
 
         $readmemh(`TB_F_DESC, desc_mem);
         $readmemh(`TB_F_WEIGHTS, w_mem);
@@ -342,12 +351,36 @@ module tb_dronet_top;
                      ic_lines_cached, ic_bytes_used, spill_wr, high_u_cached_count, low_u_bypassed_count);
         $display("[INFO] cycle totals: ingress %0d, compute %0d, stall %0d, hidden ingress (prefetch) %0d",
                  t_ing, t_comp, t_stall, t_pf);
+        // Machine-readable telemetry for scripts/run_hardware_benchmarks.py
+        $display("BM cycles %0d", cyc);
+        $display("BM layers_run %0d", layers_run);
+        $display("BM samples %0d", samples_executed);
+        $display("BM early_exit %0d", early_exit_triggered);
+        $display("BM dram_in_beats %0d", in_ptr);
+        $display("BM egress_beats %0d", out_ptr);
+        $display("BM spill_beats %0d", spill_wr);
+        $display("BM spill_return_beats %0d", spill_ret_total);
+        $display("BM weight_words %0d", `TB_N_WWORDS * PF);
+        $display("BM ic_lines %0d", ic_lines_cached);
+        $display("BM ic_bytes %0d", ic_bytes_used);
+        $display("BM ingress_cycles %0d", t_ing);
+        $display("BM compute_cycles %0d", t_comp);
+        $display("BM stall_cycles %0d", t_stall);
+        $display("BM hidden_ingress_cycles %0d", t_pf);
         if(wstream) begin
             $display("[INFO] %0d weight words written while a layer was computing", w_during_compute);
             if(w_during_compute == 0) begin
                 $display("[ERROR] +wstream: no weight write overlapped a computing layer");
                 error_count = error_count + 1;
             end
+        end
+        if($test$plusargs("expect_ee") && !early_exit_triggered) begin
+            $display("[ERROR] +expect_ee: early exit was not taken");
+            error_count = error_count + 1;
+        end
+        if($test$plusargs("expect_spill") && spill_wr == 0) begin
+            $display("[ERROR] +expect_spill: no IC line was spilled");
+            error_count = error_count + 1;
         end
         if(in_ptr != `TB_N_IN) begin
             $display("[ERROR] DRAM input beats consumed %0d, expected %0d", in_ptr, `TB_N_IN);

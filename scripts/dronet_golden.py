@@ -559,6 +559,8 @@ def main():
     ap.add_argument("--seed", type=lambda s: int(s, 0), default=0x1D2C3B4A59687706F5E4D3C2B1A09788)
     ap.add_argument("--rng", type=int, default=7)
     ap.add_argument("--strip-rows", type=int, default=0)
+    ap.add_argument("--ic-depth", type=int, default=0,
+                    help="force a smaller IC (power of two) to test U-Tagging spills")
     ap.add_argument("--mask-per-layer", action="store_true",
                     help="Step 3 RTL semantics: one mask word per layer instead of per filter tile")
     ap.add_argument("--out", default="sim/dronet_mini")
@@ -615,7 +617,7 @@ def main():
         "`define TB_SEED 128'h%032x" % a.seed,
         "`define TB_RAM_DEPTH %d" % ram_depth,
         "`define TB_WEIGHT_DEPTH %d" % wdepth, "`define TB_BIAS_DEPTH %d" % bdepth,
-        "`define TB_IC_DEPTH %d" % max(16, 1 << (ic_need - 1).bit_length()),
+        "`define TB_IC_DEPTH %d" % (a.ic_depth if a.ic_depth else max(16, 1 << (ic_need - 1).bit_length())),
         "`define TB_SC_DEPTH %d" % max(16, sc_need),
         "`define TB_MAX_POOL_W %d" % max_pool_w,
         "`define TB_N_WWORDS %d" % g.n_wwords, "`define TB_N_QP %d" % g.n_qp,

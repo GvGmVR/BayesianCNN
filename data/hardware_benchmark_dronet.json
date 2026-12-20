@@ -1,0 +1,62 @@
+{
+  "workload": "DroNet mini, PC=PF=16, B=1, S=16",
+  "clock_hz": 220000000.0,
+  "beat_bytes": 16,
+  "cases": {
+    "case3": {
+      "cycles": 31020,
+      "layers_run": 26,
+      "samples": 16,
+      "early_exit": 0,
+      "dram_in_beats": 2036,
+      "egress_beats": 452,
+      "spill_beats": 0,
+      "spill_return_beats": 0,
+      "weight_words": 20448,
+      "ic_lines": 32,
+      "ic_bytes": 512,
+      "ingress_cycles": 2592,
+      "compute_cycles": 28350,
+      "stall_cycles": 52,
+      "hidden_ingress_cycles": 0,
+      "ic_depth_lines": 32,
+      "ic_depth_bytes": 512,
+      "samples_requested": 16,
+      "sim_seconds": 27.3,
+      "bit_exact": true,
+      "latency_us": 141.0,
+      "offchip_beats": 2488,
+      "label": "Case 3: Paper baseline HW"
+    },
+    "case4": {
+      "cycles": 30457,
+      "layers_run": 16,
+      "samples": 6,
+      "early_exit": 1,
+      "dram_in_beats": 2036,
+      "egress_beats": 442,
+      "spill_beats": 16,
+      "spill_return_beats": 80,
+      "weight_words": 20448,
+      "ic_lines": 16,
+      "ic_bytes": 248,
+      "ingress_cycles": 2317,
+      "compute_cycles": 27900,
+      "stall_cycles": 192,
+      "hidden_ingress_cycles": 0,
+      "ic_depth_lines": 16,
+      "ic_depth_bytes": 256,
+      "samples_requested": 16,
+      "sim_seconds": 27.4,
+      "bit_exact": true,
+      "latency_us": 138.44,
+      "offchip_beats": 2574,
+      "label": "Case 4: Full UAMH HW"
+    }
+  },
+  "case4_vs_case3": {
+    "speedup": 1.018,
+    "ic_bytes_ratio": 0.5,
+    "offchip_ratio": 1.035
+  }
+}

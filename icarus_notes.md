@@ -1,48 +1,26 @@
-** Compile with Icarus Verilog (iverilog)
+** Compile and run with Icarus Verilog (Windows cmd, from the repository root)
 
-/* Stage 1:
+/* Everything (regression runner, about 3 minutes; logs in sim/regress/):
 
-iverilog -I rtl -g2005-sv -o sim/stage1/stage1_sim.out rtl/stage1_buffers/ram_bank.v rtl/stage1_buffers/tree_fanout.v rtl/stage1_buffers/crossbar_switch.v rtl/stage1_buffers/data_ingress_engine.v rtl/stage1_buffers/read_addr_gen.v rtl/stage1_buffers/weight_fifo.v rtl/stage1_buffers/smart_data_buffer.v rtl/stage1_buffers/smart_weight_buffer.v test_benches/tb_stage1_top.v
+python scripts\run_tests.py
 
-** Execute simulation(vvp)
+/* One test, or the list of tests:
 
-vvp sim/stage1/stage1_sim.out
+python scripts\run_tests.py mini
+python scripts\run_tests.py --list
 
-** View Signals in GTKWave
+/* Full 200x200 DroNet (about 9 minutes):
 
-gtkwave sim/stage1/stage1_simulation.vcd
+python scripts\run_tests.py full
 
-/* Stage 2:
+/* System test by hand (rtl/rtl_files.f lists every RTL file, so cmd needs no wildcards):
 
-iverilog -I rtl -g2005-sv -o sim/stage2/stage2_sim.out rtl/stage2_sampler/lfsr_128bit.v rtl/stage2_sampler/sipo_shift_reg.v rtl/stage2_sampler/mask_fifo.v rtl/stage2_sampler/bernoulli_sampler.v test_benches/tb_bernoulli_sampler.v
+python scripts\dronet_golden.py --preset mini --out sim/dronet_mini
+iverilog -I rtl -I sim/dronet_mini -g2005-sv -o sim/dronet_mini/tb.out -c rtl/rtl_files.f test_benches/tb_dronet_top.v
+vvp -n sim/dronet_mini/tb.out +nodump
 
-vvp sim/stage2/stage2_sim.out
+/* Waveform (drop +nodump above):
 
-gtkwave sim/stage2/stage2_simulation.vcd
+gtkwave sim/dronet_top_simulation.vcd
 
-/* Stage 3:
-iverilog -I rtl -g2005-sv -o sim/stage3/stage3_sim.out rtl/stage3_pe_array/multiplier_array.v rtl/stage3_pe_array/adder_tree.v rtl/stage3_pe_array/mac_unit.v rtl/stage3_pe_array/accumulator_32bit.v rtl/stage3_pe_array/linear_quantizer.v rtl/stage3_pe_array/relu_unit.v rtl/stage3_pe_array/processing_unit.v rtl/stage3_pe_array/processing_engine.v test_benches/tb_processing_engine.v
-
-vvp sim/stage3/stage3_sim.out
-
-gtkwave sim/stage3/stage3_simulation.vcd
-
-/* Stage 4:
-
-iverilog -I rtl -g2005-sv -o sim/stage4/stage4_sim.out rtl/stage2_sampler/lfsr_128bit.v rtl/stage2_sampler/sipo_shift_reg.v rtl/stage2_sampler/mask_fifo.v rtl/stage2_sampler/bernoulli_sampler.v rtl/stage4_functional/sc_addition_unit.v rtl/stage4_functional/pooling_unit_2d.v rtl/stage4_functional/dropout_engine.v rtl/stage4_functional/functional_engine.v test_benches/tb_functional_engine.v
-
-vvp sim/stage4/stage4_sim.out
-
-gtkwave sim/stage4/stage4_simulation.vcd
-
-iverilog -I rtl -g2005-sv -o sim/stage5/stage5_sim.out rtl/stage5_cache_reduction/ic_buffer.v rtl/stage5_cache_reduction/mc_sample_controller.v rtl/stage5_cache_reduction/output_reducer.v rtl/stage5_cache_reduction/cache_reduction_engine.v rtl/stage4_functional/dropout_engine.v test_benches/tb_cache_reduction_engine.v
-
-vvp sim/stage5/stage5_sim.out
-
-gtkwave sim/stage4/stage5_simulation.vcd
-
-iverilog -I rtl -g2005-sv -o sim/bcnn_top_sim.out rtl/stage1_buffers/ram_bank.v rtl/stage1_buffers/tree_fanout.v rtl/stage1_buffers/crossbar_switch.v rtl/stage1_buffers/read_addr_gen.v rtl/stage1_buffers/data_ingress_engine.v rtl/stage1_buffers/weight_fifo.v rtl/stage1_buffers/smart_data_buffer.v rtl/stage1_buffers/smart_weight_buffer.v rtl/stage2_sampler/lfsr_128bit.v rtl/stage2_sampler/sipo_shift_reg.v rtl/stage2_sampler/mask_fifo.v rtl/stage2_sampler/bernoulli_sampler.v rtl/stage3_pe_array/multiplier_array.v rtl/stage3_pe_array/adder_tree.v rtl/stage3_pe_array/mac_unit.v rtl/stage3_pe_array/accumulator_32bit.v rtl/stage3_pe_array/linear_quantizer.v rtl/stage3_pe_array/relu_unit.v rtl/stage3_pe_array/processing_unit.v rtl/stage3_pe_array/processing_engine.v rtl/stage4_functional/sc_addition_unit.v rtl/stage4_functional/pooling_unit_2d.v rtl/stage4_functional/dropout_engine.v rtl/stage4_functional/functional_engine.v rtl/stage5_cache_reduction/ic_buffer.v rtl/stage5_cache_reduction/mc_sample_controller.v rtl/stage5_cache_reduction/output_reducer.v rtl/stage5_cache_reduction/cache_reduction_engine.v rtl/bcnn_top.v test_benches/tb_bcnn_top.v
-
-vvp sim/bcnn_top_sim.out
-
-gtkwave sim/bcnn_top_simulation.vcd
+/* Unit-test commands for each stage are in documentation.md, Section 6.4.
