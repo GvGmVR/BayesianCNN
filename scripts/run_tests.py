@@ -60,13 +60,15 @@ def tests():
         "stage3": (g("rtl/stage3_pe_array/*.v", "test_benches/tb_processing_engine.v"), [], []),
         "stage4": (g("rtl/stage2_sampler/*.v", "rtl/stage4_functional/*.v",
                      "test_benches/tb_functional_engine.v"), [], []),
+        "scbuf": (g("rtl/stage4_functional/sc_buffer.v", "test_benches/tb_sc_buffer.v"), [], []),
         "stage5": (g("rtl/stage4_functional/dropout_engine.v", "rtl/UAMH/*.v",
                      "rtl/stage5_cache_reduction/*.v",
                      "test_benches/tb_cache_reduction_engine.v"), [], []),
         # tb_bcnn_top / tb_uamh_top / tb_benchmark use the pre-descriptor ports: rewritten in Step 6
-        "convnet": system("dronet_convnet", ["--preset", "convnet", "--mask-per-layer"]),
-        "convnet_uamh": system("dronet_convnet", ["--preset", "convnet", "--mask-per-layer"],
+        "convnet": system("dronet_convnet", ["--preset", "convnet"]),
+        "convnet_uamh": system("dronet_convnet", ["--preset", "convnet"],
                                ["+umps", "+utag", "+early_exit"]),
+        "mini": system("dronet_mini", ["--preset", "mini"]),
     }
 
 

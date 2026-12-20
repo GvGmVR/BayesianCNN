@@ -587,7 +587,8 @@ def main():
     sc_need = max([(L["F_tiles"] * L["H_out"] * L["W_out"]) for L in hw if L["sc_write"]] + [1])
     wdepth = 1 << max(10, (g.n_wwords - 1).bit_length())
     bdepth = 1 << max(8, (g.n_qp - 1).bit_length())
-    max_pool_w = max([L["W_out"] // 2 for L in hw if L["pool"]] + [1])
+    # pooling line buffer holds MAX_POOL_W/2 pair results: MAX_POOL_W = widest pooled conv row
+    max_pool_w = max([L["W_out"] for L in hw if L["pool"]] + [2])
 
     os.makedirs(a.out, exist_ok=True)
     o = lambda n: os.path.join(a.out, n).replace("\\", "/")

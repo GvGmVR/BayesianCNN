@@ -9,8 +9,8 @@ module tb_functional_engine;
     reg valid_in;
     reg sc_en;
     reg [`POOL_MODE_WIDTH-1:0] pool_mode;
-    reg pool_win_done;
-    reg [`POOL_CNT_WIDTH-1:0] pool_step;
+    reg layer_start;
+    reg [`DIM_WIDTH-1:0] pool_width;
     reg mcd_en;
 
     // Feature Map Data Inputs
@@ -62,15 +62,16 @@ module tb_functional_engine;
         .PF(`PF),
         .PV(`PV),
         .POOL_MODE_WIDTH(`POOL_MODE_WIDTH),
-        .POOL_CNT_WIDTH(`POOL_CNT_WIDTH)
+        .DIM_WIDTH(`DIM_WIDTH),
+        .MAX_POOL_W(256)
     ) dut (
         .clk(clk),
         .rst_n(rst_n),
         .valid_in(valid_in),
         .sc_en(sc_en),
         .pool_mode(pool_mode),
-        .pool_win_done(pool_win_done),
-        .pool_step(pool_step),
+        .layer_start(layer_start),
+        .pool_width(pool_width),
         .mcd_en(mcd_en),
         .conv_features_in(conv_features_in),
         .sc_features_in(sc_features_in),
@@ -79,7 +80,9 @@ module tb_functional_engine;
         .mask_load(mask_load),
         .mask_pop(stage4_mask_pop),
         .stage4_features_out(stage4_features_out),
-        .stage4_valid_out(stage4_valid_out)
+        .stage4_valid_out(stage4_valid_out),
+        .premask_features_out(),
+        .premask_valid_out()
     );
 
     always #2.27 clk =~clk;
@@ -94,6 +97,29 @@ module tb_functional_engine;
     integer p, t5_errors, pop_count;
 
     always @(posedge clk) if (stage4_mask_pop) pop_count = pop_count + 1;
+
+    // Test 6 bookkeeping: raster pooling of a wide map against a reference model
+    localparam T6_W = 100;
+    localparam T6_H = 6;
+    localparam NL6 = `PF * `PV;
+    reg signed [7:0] t6_pix [0:T6_H*T6_W*NL6-1];
+    reg signed [7:0] t6_exp [0:(T6_H/2)*(T6_W/2)*NL6-1];
+    integer q6, t6_seen, t6_errors, t6_mode, r6, c6, l6, k6, sum6;
+    reg signed [7:0] m6, v6;
+    reg t6_on;
+    always @(posedge clk) begin
+        if (t6_on && stage4_valid_out) begin
+            for (q6 = 0; q6 < NL6; q6 = q6 + 1) begin
+                if ($signed(stage4_features_out[q6*8 +: 8]) !== t6_exp[t6_seen*NL6 + q6]) begin
+                    if (t6_errors < 10)
+                        $display("[ERROR] Pool out %0d lane %0d: got %0d expected %0d", t6_seen, q6,
+                                 $signed(stage4_features_out[q6*8 +: 8]), t6_exp[t6_seen*NL6 + q6]);
+                    t6_errors = t6_errors + 1;
+                end
+            end
+            t6_seen = t6_seen + 1;
+        end
+    end
 
     // Watchdog Timeout
     initial begin
@@ -111,8 +137,8 @@ module tb_functional_engine;
         valid_in = 0;
         sc_en = 0;
         pool_mode = `POOL_MODE_BYPASS;
-        pool_win_done = 0;
-        pool_step= 0;
+        layer_start = 0;
+        pool_width = 2;
         mcd_en = 0;
         conv_features_in = 0;
         sc_features_in = 0;
@@ -120,6 +146,7 @@ module tb_functional_engine;
         load_seed = 0;
         mask_load = 0;
         pop_count = 0;
+        t6_on = 0;
         t5_errors = 0;
         seed_in = { {(`LFSR_WIDTH-16){1'b0}}, 16'hACE1 };
         error_count = 0;
@@ -187,34 +214,32 @@ module tb_functional_engine;
 
         sc_en = 1'b0;
         pool_mode = `POOL_MODE_MAX;
+        pool_width = 2;   // one 2x2 map: row 0 = 10, 45; row 1 = 30, 22
+        @(negedge clk);
+        layer_start = 1'b1;
+        @(negedge clk);
+        layer_start = 1'b0;
         mcd_en = 1'b0;
 
         // Step 0: Pixel = 10
         for (f = 0; f < `PF; f = f + 1) conv_features_in[f*8 +: 8] = 8'sd10;
         @(negedge clk);
         valid_in = 1'b1;
-        pool_step = 2'd0;
-        pool_win_done = 1'b0;
 
         // Step 1: Pixel = 45
         @(negedge clk);
         for (f = 0; f < `PF; f = f + 1) conv_features_in[f*8 +: 8] = 8'sd45;
-        pool_step = 2'd1;
 
         // Step 2: Pixel = 30
         @(negedge clk);
         for (f = 0; f < `PF; f = f + 1) conv_features_in[f*8 +: 8] = 8'sd30;
-        pool_step = 2'd2;
 
         // Step 3: Pixel = 22
         @(negedge clk);
         for (f = 0; f < `PF; f = f + 1) conv_features_in[f*8 +: 8] = 8'sd22;
-        pool_step = 2'd3;
-        pool_win_done = 1'b1;
 
         @(negedge clk);
         valid_in = 1'b0;
-        pool_win_done = 1'b0;
 
         while(!stage4_valid_out)@(posedge clk);
         #1;
@@ -235,34 +260,32 @@ module tb_functional_engine;
 
         sc_en = 1'b0;
         pool_mode = `POOL_MODE_AVG;
+        pool_width = 2;
+        @(negedge clk);
+        layer_start = 1'b1;
+        @(negedge clk);
+        layer_start = 1'b0;
         mcd_en = 1'b0;
 
         // Step 0: 12
         for (f = 0; f < `PF; f = f + 1) conv_features_in[f*8 +: 8] = 8'sd12;
         @(negedge clk);
         valid_in = 1'b1;
-        pool_step = 2'd0;
-        pool_win_done = 1'b0;
 
         // Step 1: 24
         @(negedge clk);
         for (f = 0; f < `PF; f = f + 1) conv_features_in[f*8 +: 8] = 8'sd24;
-        pool_step = 2'd1;
 
         // Step 2: 36
         @(negedge clk);
         for (f = 0; f < `PF; f = f + 1) conv_features_in[f*8 +: 8] = 8'sd36;
-        pool_step = 2'd2;
 
         // Step 3: 48 (Window Complete: Sum=120, Avg=30)
         @(negedge clk);
         for (f = 0; f < `PF; f = f + 1) conv_features_in[f*8 +: 8] = 8'sd48;
-        pool_step = 2'd3;
-        pool_win_done = 1'b1;
 
         @(negedge clk);
         valid_in = 1'b0;
-        pool_win_done = 1'b0;
 
         while (!stage4_valid_out) @(posedge clk);
         #1;
@@ -336,6 +359,56 @@ module tb_functional_engine;
         if (t5_errors == 0) begin
             $display("[TEST 5 PASSED] Integrated Stage 2 & Stage 4 filter-wise Dropout Masking verified.");
         end
+
+        // TEST CASE 6: Raster 2x2 pooling over a wide map (W=100, H=6), max then avg,
+        // random data and random valid gaps. The unit holds one row of pair results.
+        $display("\n[TEST 6] Raster 2x2 pooling, %0dx%0d map, random data and valid gaps...", T6_H, T6_W);
+        mcd_en = 1'b0;
+        sc_en = 1'b0;
+        t6_errors = 0;
+        for (t6_mode = 0; t6_mode < 2; t6_mode = t6_mode + 1) begin
+            for (k6 = 0; k6 < T6_H*T6_W*NL6; k6 = k6 + 1) t6_pix[k6] = $random;
+            for (r6 = 0; r6 < T6_H/2; r6 = r6 + 1)
+                for (c6 = 0; c6 < T6_W/2; c6 = c6 + 1)
+                    for (l6 = 0; l6 < NL6; l6 = l6 + 1) begin
+                        m6 = t6_pix[((2*r6)*T6_W + 2*c6)*NL6 + l6];
+                        sum6 = 0;
+                        for (k6 = 0; k6 < 4; k6 = k6 + 1) begin
+                            v6 = t6_pix[((2*r6 + k6/2)*T6_W + 2*c6 + k6%2)*NL6 + l6];
+                            if (v6 > m6) m6 = v6;
+                            sum6 = sum6 + v6;
+                        end
+                        // avg: arithmetic shift of the 4-pixel sum (floor), as the RTL
+                        t6_exp[(r6*(T6_W/2) + c6)*NL6 + l6] = (t6_mode == 0) ? m6 : (sum6 >>> 2);
+                    end
+            pool_mode = (t6_mode == 0) ? `POOL_MODE_MAX : `POOL_MODE_AVG;
+            pool_width = T6_W;
+            @(negedge clk);
+            layer_start = 1'b1;
+            @(negedge clk);
+            layer_start = 1'b0;
+            t6_seen = 0;
+            t6_on = 1'b1;
+            for (k6 = 0; k6 < T6_H*T6_W; k6 = k6 + 1) begin
+                for (l6 = 0; l6 < NL6; l6 = l6 + 1) conv_features_in[l6*8 +: 8] = t6_pix[k6*NL6 + l6];
+                valid_in = 1'b1;
+                @(negedge clk);
+                if (($random & 3) == 0) begin
+                    valid_in = 1'b0;
+                    @(negedge clk);
+                end
+            end
+            valid_in = 1'b0;
+            repeat (8) @(negedge clk);
+            t6_on = 1'b0;
+            if (t6_seen !== (T6_H/2)*(T6_W/2)) begin
+                $display("[ERROR] Mode %0d: %0d pooled outputs, expected %0d", t6_mode, t6_seen, (T6_H/2)*(T6_W/2));
+                t6_errors = t6_errors + 1;
+            end
+        end
+        error_count = error_count + t6_errors;
+        if (t6_errors == 0)
+            $display("[TEST 6 PASSED] Raster max and avg pooling match the reference (%0d outputs each).", (T6_H/2)*(T6_W/2));
 
         // Final Summary
         #50;

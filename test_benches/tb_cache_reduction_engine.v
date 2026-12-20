@@ -43,6 +43,7 @@ module tb_cache_reduction_engine;
     reg [BUS_W-1:0] premask_features_in, stage4_features_in;
     reg premask_valid_in, stage4_valid_in;
     reg ic_rd_req, replay_mask_load, mask_valid;
+    reg [2*`DIM_WIDTH-1:0] replay_tile_lines;   // one tile per replay here: the whole cached map
     reg [`PF-1:0] mask_in;
 
     wire replay_mask_pop;
@@ -71,6 +72,7 @@ module tb_cache_reduction_engine;
         .stage4_valid_in(stage4_valid_in),
         .ic_rd_req(ic_rd_req),
         .replay_mask_load(replay_mask_load),
+        .replay_tile_lines(replay_tile_lines),
         .mask_in(mask_in),
         .mask_valid(mask_valid),
         .replay_mask_pop(replay_mask_pop),
@@ -225,6 +227,7 @@ module tb_cache_reduction_engine;
             replay_pops = 0;
             mask_in = mask;
             replay_mask = mask;
+            replay_tile_lines = nwords;
             replay_mask_load = 1'b1;
             @(negedge clk);
             replay_mask_load = 1'b0;
@@ -308,6 +311,7 @@ module tb_cache_reduction_engine;
         stage4_valid_in = 0;
         ic_rd_req = 0;
         replay_mask_load = 0;
+        replay_tile_lines = 1;
         mask_valid = 1'b1;
         mask_in = {`PF{1'b1}};
         replay_mask = {`PF{1'b1}};

@@ -75,13 +75,14 @@ module tb_dronet_top;
     wire [ICW+1:0] ic_lines_cached, high_u_cached_count, low_u_bypassed_count;
     wire [ICW+$clog2(PF):0] ic_bytes_used;
     wire [`UTAG_WIDTH-1:0] current_line_u_tag;
-    wire early_exit_triggered, eval_pending;
+    wire early_exit_triggered, eval_pending, sc_overflow;
 
     bcnn_top #(
         .PC(PC), .PF(PF), .PV(1),
         .RAM_DEPTH(`TB_RAM_DEPTH),
         .WEIGHT_DEPTH(`TB_WEIGHT_DEPTH),
         .BIAS_DEPTH(`TB_BIAS_DEPTH),
+        .SC_DEPTH(`TB_SC_DEPTH), .MAX_POOL_W(`TB_MAX_POOL_W),
         .IC_RAM_DEPTH(ICD), .IC_ADDR_WIDTH(ICW)
     ) dut (
         .clk(clk), .rst_n(rst_n),
@@ -93,7 +94,6 @@ module tb_dronet_top;
         .qparam_wr_en(qparam_wr_en), .qparam_wr_addr(qparam_wr_addr), .qparam_wr_scale(qparam_wr_scale),
         .qparam_wr_bias(qparam_wr_bias),
         .dram_data_valid(dram_data_valid), .dram_data_ready(dram_data_ready), .dram_data_in(dram_data_in),
-        .sc_features_in({(PF*DW){1'b0}}),
         .load_seed(load_seed), .seed_in(seed_in), .sampler_ready(sampler_ready),
         .umps_en(umps_en), .umps_thresh(8'sd16),
         .utag_en(utag_en), .utag_zero_thresh(8'sd4), .utag_high_count_th(UTAG_HIGH_TH),
@@ -101,6 +101,7 @@ module tb_dronet_top;
         .mean_prediction(mean_prediction), .uncertainty_score(uncertainty_score), .reduction_done(reduction_done),
         .layer_features_out(layer_features_out), .layer_features_valid(layer_features_valid),
         .layer_done(layer_done), .current_layer(current_layer), .current_sample(current_sample),
+        .sc_overflow(sc_overflow),
         .ic_lines_cached(ic_lines_cached), .ic_bytes_used(ic_bytes_used),
         .ic_spill_data(ic_spill_data), .ic_spill_valid(ic_spill_valid),
         .high_u_cached_count(high_u_cached_count), .low_u_bypassed_count(low_u_bypassed_count),
@@ -271,6 +272,10 @@ module tb_dronet_top;
             error_count = error_count + 1;
         end else if(error_count == 0) begin
             $display("[TEST 1 PASSED] %0d egress beats of every executed layer bit-exact.", out_ptr);
+        end
+        if(sc_overflow) begin
+            $display("[ERROR] Shortcut buffer overflow (SC_DEPTH %0d)", `TB_SC_DEPTH);
+            error_count = error_count + 1;
         end
         if(!reduction_done) begin
             $display("[ERROR] reduction_done not set");

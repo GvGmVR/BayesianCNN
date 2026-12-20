@@ -22,8 +22,6 @@
 //   - qparam_wr_en/addr/scale/bias : per-filter requantization parameters.
 //   - dram_data_valid, dram_data_in : layer input stream (PC bytes per beat,
 //                             (c_tile, h, w) order).
-//   - sc_features_in        : Shortcut operand (Step 3; replaced by the SC
-//                             buffer in Step 4).
 //   - load_seed, seed_in    : Stage 2 LFSR re-seeding (starts the warm-up).
 //   - umps_en, umps_thresh, utag_en, utag_zero_thresh, utag_high_count_th,
 //     early_exit_en, early_exit_thresh, early_exit_min_samples : UAMH
@@ -38,6 +36,7 @@
 //   - layer_features_out, layer_features_valid : Layer output egress
 //                             ((f_tile, h, w) order, only if egress_en).
 //   - layer_done            : 1-cycle strobe once a layer has fully drained.
+//   - sc_overflow           : Sticky: a shortcut map was larger than SC_DEPTH.
 //   - current_layer, current_sample : layer / MC sample being executed.
 //   - ic_*, high_u_cached_count, low_u_bypassed_count, current_line_u_tag,
 //     early_exit_triggered, samples_executed, eval_pending : UAMH telemetry
@@ -78,7 +77,8 @@ module bcnn_top #(
     parameter QUANT_SHIFT_WIDTH = `QUANT_SHIFT_WIDTH,
     parameter QUANT_BIAS_WIDTH = `QUANT_BIAS_WIDTH,
     parameter POOL_MODE_WIDTH = `POOL_MODE_WIDTH,
-    parameter POOL_CNT_WIDTH = `POOL_CNT_WIDTH,
+    parameter MAX_POOL_W = 256,                // widest conv output row that is pooled
+    parameter SC_DEPTH = 1280,                 // shortcut buffer beats (PF x PV bytes each)
     parameter VAR_OUT_WIDTH = 2*DATA_WIDTH,
     parameter IC_RAM_DEPTH = `IC_RAM_DEPTH,
     parameter IC_ADDR_WIDTH = `IC_ADDR_WIDTH,
@@ -122,9 +122,6 @@ module bcnn_top #(
     output wire dram_data_ready,
     input wire [(PC*DATA_WIDTH)-1:0] dram_data_in,
 
-    // Shortcut operand (temporary port)
-    input wire [(PF*PV*DATA_WIDTH)-1:0] sc_features_in,
-
     // Stage 2 PRNG re-seeding
     input wire load_seed,
     input wire [`LFSR_WIDTH-1:0] seed_in,
@@ -155,6 +152,7 @@ module bcnn_top #(
     output wire layer_done,
     output wire [LAYER_CNT_WIDTH-1:0] current_layer,
     output wire [SAMPLE_CNT_WIDTH-1:0] current_sample,
+    output wire sc_overflow,
 
     // UMPS telemetry (compression ratio = ic_lines_cached x PF x PV / ic_bytes_used)
     output wire [IC_ADDR_WIDTH+1:0] ic_lines_cached,
@@ -179,7 +177,9 @@ module bcnn_top #(
     localparam PIPE_LATENCY = 7;
     localparam PIPE_DRAIN = PIPE_LATENCY + 4;
     localparam DRAIN_CNT_WIDTH = $clog2(PIPE_DRAIN + 1);
-    localparam POOL_WIN_SIZE = 1 << POOL_CNT_WIDTH;
+    localparam TL_W = 2*DIM_WIDTH;             // pixels / lines of one filter tile
+    localparam MCNT_W = `MASK_FIFO_ADDR + 1;
+    localparam [MCNT_W-1:0] MASK_FIFO_CAP = `MASK_FIFO_DEPTH;
     localparam LOG2_PF = $clog2(PF);
     localparam QROW_WIDTH = (BADDR_WIDTH > LOG2_PF) ? (BADDR_WIDTH - LOG2_PF) : 1;
 
@@ -213,6 +213,7 @@ module bcnn_top #(
     wire [PF-1:0] sampler_mask_out;
     wire sampler_mask_valid;
     wire sampler_mask_pop;
+    wire [MCNT_W-1:0] sampler_mask_count;
 
     // Stage 3 wires
     wire [(PF*PV*DATA_WIDTH)-1:0] pe_features_out;
@@ -226,7 +227,7 @@ module bcnn_top #(
     wire [(PF*PV*DATA_WIDTH)-1:0] premask_features;
     wire premask_valid;
     wire stage4_mask_pop;
-    reg [POOL_CNT_WIDTH-1:0] pool_cnt;
+    wire [(PF*PV*DATA_WIDTH)-1:0] sc_rd_data;
 
     // Stage 5 wires
     wire s5_busy, s5_ic_write_en, s5_ic_read_en, s5_bypass, s5_mcd_en, s5_is_final;
@@ -277,12 +278,23 @@ module bcnn_top #(
     wire cur_relu_out = cur[`DESC_RELU_OUT];
     wire [POOL_MODE_WIDTH-1:0] cur_pool = cur[`DESC_POOL +: 2];
     wire cur_sc_add = cur[`DESC_SC_ADD];
+    wire cur_sc_write = cur[`DESC_SC_WRITE];
     wire cur_egress = cur[`DESC_EGRESS];
     wire desc_reuse = desc_rd[`DESC_REUSE];
 
     // Ingress geometry is latched when an ingress starts
     reg [DIM_WIDTH-1:0] ing_H, ing_W;
     reg [TILE_CNT_WIDTH-1:0] ing_C_tiles;
+
+    // D8: one mask word per filter tile and per MC sample. A layer starts only
+    // when the FIFO holds the masks it needs (capped at the FIFO size: the
+    // sampler makes a word in PF cycles, much faster than a tile is computed).
+    wire [TILE_CNT_WIDTH-1:0] desc_C_tiles = desc_rd[`DESC_C_TILES +: `DESC_TILE_W];
+    function [MCNT_W-1:0] need_masks(input [TILE_CNT_WIDTH-1:0] tiles);
+        need_masks = (tiles > MASK_FIFO_CAP) ? MASK_FIFO_CAP : tiles;
+    endfunction
+    wire replay_masks_ok = (sampler_mask_count >= need_masks(desc_C_tiles));
+    wire layer_masks_ok = (sampler_mask_count >= need_masks(cur_F_tiles));
 
     //--------------------------------------------------------------------------
     // Layer-level Controller
@@ -317,7 +329,7 @@ module bcnn_top #(
                 S_LAYER: begin
                     if(!s5_busy) begin
                         state <= S_IDLE;
-                    end else if(!s5_eval_pending && (!s5_ic_read_en || sampler_mask_valid)) begin
+                    end else if(!s5_eval_pending && (!s5_ic_read_en || replay_masks_ok)) begin
                         // An early-exit decision pending blocks the next sample's layer
                         cur <= desc_rd;
                         ing_H <= desc_rd[`DESC_H_IN +: `DESC_DIM_W];
@@ -341,8 +353,8 @@ module bcnn_top #(
                     end
                 end
                 S_ARM: begin
-                    // Need a mask in the FIFO before an MCD layer starts computing
-                    if(!s5_mcd_en || sampler_mask_valid) begin
+                    // Need one mask per filter tile in the FIFO before an MCD layer computes
+                    if(!s5_mcd_en || layer_masks_ok) begin
                         if(!cur[`DESC_REUSE] || src_replay) begin
                             ping_pong_sel <= ~ping_pong_sel; // read the bank just written
                         end
@@ -440,19 +452,47 @@ module bcnn_top #(
     );
 
     //--------------------------------------------------------------------------
-    // Pooling window sequencer (consecutive PE output pixels of one layer)
+    // D8: per-filter-tile mask strobe. Outputs leave Stage 4 in (f_tile, h, w)
+    // order, so the first pooled pixel of each tile pops a fresh mask word.
     //--------------------------------------------------------------------------
+    wire cur_pooling = (cur_pool == `POOL_MODE_MAX) || (cur_pool == `POOL_MODE_AVG);
+    wire [TL_W-1:0] tile_pixels = cur_pooling ? ((cur_H_out >> 1) * (cur_W_out >> 1)) : (cur_H_out * cur_W_out);
+    reg [TL_W-1:0] tile_pix_cnt;
     always @(posedge clk or negedge rst_n) begin
         if(!rst_n) begin
-            pool_cnt <= {POOL_CNT_WIDTH{1'b0}};
+            tile_pix_cnt <= {TL_W{1'b0}};
         end else if(start_compute_r) begin
-            pool_cnt <= {POOL_CNT_WIDTH{1'b0}};
-        end else if(pe_features_valid) begin
-            pool_cnt <= pool_cnt + 1'b1;
+            tile_pix_cnt <= {TL_W{1'b0}};
+        end else if(premask_valid) begin
+            tile_pix_cnt <= (tile_pix_cnt == tile_pixels - 1'b1) ? {TL_W{1'b0}} : tile_pix_cnt + 1'b1;
         end
     end
+    wire stage4_mask_load = premask_valid && (tile_pix_cnt == {TL_W{1'b0}});
 
-    wire pool_win_done = (pool_cnt == POOL_WIN_SIZE-1);
+    // Lines per channel tile of the replayed (cached) map
+    wire [TL_W-1:0] replay_tile_lines = ing_H * ing_W;
+
+    //--------------------------------------------------------------------------
+    // D7: shortcut buffer. An sc_write layer stores its output beats; the
+    // sc_add layer of the same block reads them back in the same order.
+    //--------------------------------------------------------------------------
+    sc_buffer #(
+        .DATA_WIDTH(DATA_WIDTH),
+        .PF(PF),
+        .PV(PV),
+        .SC_DEPTH(SC_DEPTH)
+    ) u_sc_buf (
+        .clk(clk),
+        .rst_n(rst_n),
+        .wr_restart(start_compute_r && cur_sc_write),
+        .wr_en(stage4_valid_out && cur_sc_write),
+        .wr_data(stage4_features_out),
+        .rd_restart(start_compute_r && cur_sc_add),
+        .rd_next(pe_features_valid && cur_sc_add),
+        .rd_data(sc_rd_data),
+        .wr_count(),
+        .overflow(sc_overflow)
+    );
 
     // Stage 2 FIFO pops: replay dropout during replay ingress, Stage 4 otherwise
     assign sampler_mask_pop = (src_replay && (state == S_INGRESS)) ? replay_mask_pop : stage4_mask_pop;
@@ -548,7 +588,7 @@ module bcnn_top #(
         .mask_valid(sampler_mask_valid),
         .mask_empty(),
         .mask_full(),
-        .mask_count(),
+        .mask_count(sampler_mask_count),
         .sampler_ready(sampler_ready)
     );
 
@@ -587,21 +627,22 @@ module bcnn_top #(
         .PF(PF),
         .PV(PV),
         .POOL_MODE_WIDTH(POOL_MODE_WIDTH),
-        .POOL_CNT_WIDTH(POOL_CNT_WIDTH)
+        .DIM_WIDTH(DIM_WIDTH),
+        .MAX_POOL_W(MAX_POOL_W)
     ) u_stage4 (
         .clk(clk),
         .rst_n(rst_n),
         .valid_in(pe_features_valid),
         .sc_en(cur_sc_add),
         .pool_mode(cur_pool),
-        .pool_win_done(pool_win_done),
-        .pool_step(pool_cnt),
+        .layer_start(start_compute_r),
+        .pool_width(cur_W_out),
         .mcd_en(s5_mcd_en),
         .conv_features_in(pe_features_out),
-        .sc_features_in(sc_features_in),
+        .sc_features_in(sc_rd_data),
         .mask_in(sampler_mask_out),
         .mask_valid(sampler_mask_valid),
-        .mask_load(start_compute_r),
+        .mask_load(stage4_mask_load),
         .mask_pop(stage4_mask_pop),
         .stage4_features_out(stage4_features_out),
         .stage4_valid_out(stage4_valid_out),
@@ -639,6 +680,7 @@ module bcnn_top #(
         .stage4_valid_in(stage4_valid_out),
         .ic_rd_req(ic_rd_req),
         .replay_mask_load(replay_load_r),
+        .replay_tile_lines(replay_tile_lines),
         .mask_in(sampler_mask_out),
         .mask_valid(sampler_mask_valid),
         .replay_mask_pop(replay_mask_pop),

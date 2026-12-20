@@ -12,14 +12,16 @@
 //   - valid_in            : Valid strobe from Stage 3 Processing Engine.
 //   - sc_en               : 1-bit control flag for ResNet skip connection.
 //   - pool_mode           : POOL_MODE_WIDTH-bit mode (Bypass, Max Pool, Avg Pool).
-//   - pool_win_done       : 1-cycle strobe indicating end of 2x2 pooling window.
-//   - pool_step           : POOL_CNT_WIDTH-bit index of current pooling pixel.
+//   - layer_start         : Start of a layer (restarts the pooling raster position).
+//   - pool_width          : Width of the convolution output rows (even when pooling).
 //   - mcd_en              : 1-bit control flag for Monte Carlo Dropout.
 //   - conv_features_in    : PF x PV parallel INT8 channels from Stage 3 PE.
 //   - sc_features_in      : PF x PV parallel INT8 cached channels from SC Buffer.
 //   - mask_in             : PF-bit (64-bit) Bernoulli mask from Stage 2 Sampler.
 //   - mask_valid          : Valid handshake from Stage 2 Sampler FIFO.
-//   - mask_load           : 1-cycle strobe to latch a new filter-wise mask (new PF-filter tile / MC sample).
+//   - mask_load           : Strobe with the first pixel of a filter tile at the dropout
+//                           input (premask_valid_out of that pixel): pops a fresh
+//                           filter-wise mask for that tile.
 //
 // Architectural Outputs:
 //   - mask_pop            : 1-cycle pop strobe sent to Stage 2 Sampler FIFO.
@@ -41,13 +43,14 @@ module functional_engine #(
     parameter PF = `PF,
     parameter PV = `PV,
     parameter POOL_MODE_WIDTH = `POOL_MODE_WIDTH,
-    parameter POOL_CNT_WIDTH = `POOL_CNT_WIDTH
+    parameter DIM_WIDTH = `DIM_WIDTH,
+    parameter MAX_POOL_W = 256
 )(
     input wire clk, rst_n, valid_in, sc_en,
 
     input wire [POOL_MODE_WIDTH-1:0] pool_mode,
-    input wire pool_win_done,
-    input wire [POOL_CNT_WIDTH-1:0] pool_step,
+    input wire layer_start,
+    input wire [DIM_WIDTH-1:0] pool_width,
     input wire mcd_en,
 
     input  wire [(PF * PV * DATA_WIDTH)-1:0] conv_features_in,
@@ -95,14 +98,15 @@ module functional_engine #(
         .PF(PF),
         .PV(PV),
         .POOL_MODE_WIDTH(POOL_MODE_WIDTH),
-        .POOL_CNT_WIDTH(POOL_CNT_WIDTH)
+        .DIM_WIDTH(DIM_WIDTH),
+        .MAX_POOL_W(MAX_POOL_W)
     ) u_pool (
         .clk(clk),
         .rst_n(rst_n),
         .valid_in(sc_valid),
         .pool_mode(pool_mode),
-        .pool_win_done(pool_win_done),
-        .pool_step(pool_step),
+        .layer_start(layer_start),
+        .pool_width(pool_width),
         .features_in(sc_out_bus),
         .pooled_features(pool_out_bus),
         .valid_out(pool_valid)

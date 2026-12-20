@@ -18,7 +18,10 @@
 //   - stage4_features_in  : Stage 4 final output (functional_engine stage4_features_out).
 //   - stage4_valid_in     : Valid strobe for stage4_features_in.
 //   - ic_rd_req           : Stage 1 ingress requests the next cached word.
-//   - replay_mask_load    : 1-cycle strobe to latch a fresh mask for the replayed tile.
+//   - replay_mask_load    : 1-cycle strobe at the start of a replay layer.
+//   - replay_tile_lines   : Lines per filter tile of the cached map (H x W). The
+//                           replay dropout pops a fresh mask word at the first
+//                           line of every tile (one mask per tile per sample).
 //   - mask_in, mask_valid : Bernoulli mask word and valid from the Stage 2 FIFO.
 //   - umps_en             : UMPS enable (UAMH Innovation 1), latched at inference start.
 //   - umps_thresh         : UMPS activity threshold tau.
@@ -90,7 +93,8 @@ module cache_reduction_engine #(
     parameter VAR_ACCUM_WIDTH = `VAR_ACCUM_WIDTH,
     parameter VAR_OUT_WIDTH = 2*DATA_WIDTH,
     // Line directory size: a replayed map must fit Stage 1's data buffer
-    parameter DIR_DEPTH = `RAM_DEPTH
+    parameter DIR_DEPTH = `RAM_DEPTH,
+    parameter TILE_LINES_W = 2*`DIM_WIDTH
 )(
     input wire clk, rst_n, start_inference, layer_done,
 
@@ -108,6 +112,7 @@ module cache_reduction_engine #(
     // IC replay interface (Stage 1 ingress / Stage 2 sampler)
     input wire ic_rd_req,
     input wire replay_mask_load,
+    input wire [TILE_LINES_W-1:0] replay_tile_lines,
     input wire [PF-1:0] mask_in,
     input wire mask_valid,
     output wire replay_mask_pop,
@@ -236,6 +241,19 @@ module cache_reduction_engine #(
     // Replay stream in original line order: IC line or line returned from DRAM
     wire rp_valid = ic_rd_valid || spill_ret_accept;
     wire [(PF*PV*DATA_WIDTH)-1:0] rp_features = spill_ret_accept ? spill_ret_features : ic_rd_data;
+
+    // Replay tile position: a fresh mask word at the first line of each filter tile
+    reg [TILE_LINES_W-1:0] rp_tile_cnt;
+    wire rp_tile_first = rp_valid && (rp_tile_cnt == {TILE_LINES_W{1'b0}});
+    always @(posedge clk or negedge rst_n) begin
+        if(!rst_n) begin
+            rp_tile_cnt <= {TILE_LINES_W{1'b0}};
+        end else if(replay_mask_load) begin
+            rp_tile_cnt <= {TILE_LINES_W{1'b0}};
+        end else if(rp_valid) begin
+            rp_tile_cnt <= (rp_tile_cnt == replay_tile_lines - 1'b1) ? {TILE_LINES_W{1'b0}} : rp_tile_cnt + 1'b1;
+        end
+    end
 
     // 1. MC Sample Controller
     mc_sample_controller #(
@@ -454,7 +472,7 @@ module cache_reduction_engine #(
         .features_in(rp_features),
         .mask_in(mask_in),
         .mask_valid(mask_valid),
-        .mask_load(replay_mask_load),
+        .mask_load(rp_tile_first),
         .mask_pop(replay_mask_pop),
         .masked_features(replay_features),
         .valid_out(replay_valid)
