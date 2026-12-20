@@ -7,64 +7,55 @@
 //   Master chip wrapper integrating all five stages into the accelerator of
 //   Fig. 4 in Fan et al.: smart buffers, Bernoulli sampler, processing engine,
 //   functional/dropout engine, and intermediate-layer caching with output
-//   reduction, plus the layer-level Controller that sequences them.
+//   reduction, plus the layer-level Controller that sequences them from a
+//   host-written layer descriptor table.
 //
 // Architectural Inputs:
 //   - clk, rst_n            : Clock (220 MHz) and active-low reset.
 //   - start_inference       : 1-cycle strobe to run an S-sample inference.
 //   - total_layers_N, bayesian_layers_B, total_samples_S : Network config.
-//   - H, W, C_tiles, W_tiles, L_frames, KH, KW, KL, stride, mode_3d :
-//                             Geometry of the layer being executed.
-//   - relu_en, sc_en, pool_mode, quant_scale, quant_shift, quant_bias :
-//                             Operator config of the layer being executed.
-//   - dram_data_valid, dram_data_in : Layer input stream from off-chip memory.
-//   - weight_push, weight_din       : Layer weights (PC x PF bytes per word).
-//   - sc_features_in        : Cached input for ResNet shortcut addition.
-//   - load_seed, seed_in    : Stage 2 LFSR re-seeding.
-//   - umps_en, umps_thresh  : UAMH Innovation 1 (UMPS) enable and activity
-//                             threshold; tie umps_en to 0 for baseline behaviour.
-//   - utag_en, utag_zero_thresh, utag_high_count_th : UAMH Innovation 3
-//                             (U-Tagging) enable and tag thresholds; tie utag_en
-//                             to 0 for baseline behaviour.
-//   - early_exit_en, early_exit_thresh, early_exit_min_samples : UAMH
-//                             Innovation 2 (early exit) enable, tolerance and
-//                             warm-up; tie early_exit_en to 0 for baseline behaviour.
+//   - desc_wr_en/addr/data  : layer descriptor table write port (one
+//                             descriptor per layer, field map in bcnn_pkg.vh).
+//   - weight_wr_en/bank/addr/data : weight memory write port, PC bytes of
+//                             one filter per beat; weights stay resident for
+//                             all MC samples.
+//   - qparam_wr_en/addr/scale/bias : per-filter requantization parameters.
+//   - dram_data_valid, dram_data_in : layer input stream (PC bytes per beat,
+//                             (c_tile, h, w) order).
+//   - sc_features_in        : Shortcut operand (Step 3; replaced by the SC
+//                             buffer in Step 4).
+//   - load_seed, seed_in    : Stage 2 LFSR re-seeding (starts the warm-up).
+//   - umps_en, umps_thresh, utag_en, utag_zero_thresh, utag_high_count_th,
+//     early_exit_en, early_exit_thresh, early_exit_min_samples : UAMH
+//                             innovations, tie the enables to 0 for baseline.
 //
 // Architectural Outputs:
 //   - busy, inference_done  : Inference status.
 //   - dram_data_ready       : Ingress ready. During an IC replay layer it instead
 //                             requests the next spilled line (U-Tagging).
-//   - weight_full           : Weight buffer full.
+//   - sampler_ready         : Stage 2 warm-up finished.
 //   - mean_prediction, uncertainty_score, reduction_done : Eq. 1 results.
-//   - layer_features_out, layer_features_valid : Layer output egress to DRAM.
+//   - layer_features_out, layer_features_valid : Layer output egress
+//                             ((f_tile, h, w) order, only if egress_en).
 //   - layer_done            : 1-cycle strobe once a layer has fully drained.
-//   - ic_lines_cached, ic_bytes_used : UMPS telemetry, IC lines (pixels) cached
-//                             and bytes of IC storage they occupy.
-//   - ic_spill_data, ic_spill_valid : Layer N-B lines not admitted on-chip
-//                             (unmasked INT8), to be stored off-chip in order and
-//                             returned on dram_data_in when dram_data_ready asks.
-//   - high_u_cached_count, low_u_bypassed_count, current_line_u_tag :
-//                             U-Tagging telemetry.
-//   - early_exit_triggered, samples_executed : Early-exit telemetry; the
-//                             inference stopped before S, after s_actual passes.
-//   - eval_pending          : Early-exit decision pending for the sample that just
-//                             finished; the host must not push the next layer's
-//                             weights until it clears and busy is still high.
+//   - current_layer, current_sample : layer / MC sample being executed.
+//   - ic_*, high_u_cached_count, low_u_bypassed_count, current_line_u_tag,
+//     early_exit_triggered, samples_executed, eval_pending : UAMH telemetry
+//                             (unchanged from the baseline design).
 //
 // Description:
 //   Every layer runs as: ingress -> compute -> drain -> advance (Sec. III-A).
-//   The input of a layer comes from DRAM, except for layer N-B+1 of samples
-//   2..S, which is replayed from the on-chip IC buffer with a fresh MCD mask
-//   (Sec. IV-B, Fig. 11(c)); layers 1..N-B are skipped for those samples.
-//   Stage 2 runs in the background and fills its mask FIFO ahead of use
-//   (Sec. IV-A). Weights for the PF filters are cached on-chip and reused for
-//   every output pixel by recirculating the weight FIFO (Sec. III-B).
-//   pool_step / pool_win_done are generated here from the PE output stream:
-//   consecutive POOL_WIN_SIZE pixels form one pooling window.
-//   IC_RAM_DEPTH / IC_ADDR_WIDTH size the Intermediate-layer Cache (default:
-//   package macros); a smaller IC models a BRAM-constrained edge device.
-//   Constraints: PF x PV == PC (a layer output word is the next layer's input
-//   word) and the host must not push weights while a layer is computing.
+//   The controller reads descriptor[layer_idx] when a layer starts. The input
+//   of a layer comes from DRAM, from the same bank again (reuse_input), or,
+//   for layer N-B+1 of samples 2..S, from the on-chip IC buffer with a fresh
+//   MCD mask (Sec. IV-B, Fig. 11(c)); layers 1..N-B are skipped for those
+//   samples. The RAG walks filter tiles outermost, so one input bank serves
+//   all F/PF tiles. The weight address and the filter tile travel with each
+//   read: the weight memory answers in the data BRAM's cycle, and the per-
+//   filter scale/bias row is read two cycles later so it reaches the
+//   requantizer together with the accumulator result.
+//   Constraints: PF x PV == PC (a layer output beat is the next layer's input
+//   beat), PV = 1, RAM_DEPTH a power of two.
 //==============================================================================
 
 `include "bcnn_pkg.vh"
@@ -74,11 +65,13 @@ module bcnn_top #(
     parameter PC = `PC,
     parameter PF = `PF,
     parameter PV = `PV,
-    parameter ADDR_WIDTH = `ADDR_WIDTH,
+    parameter RAM_DEPTH = `RAM_DEPTH,
+    parameter ADDR_WIDTH = $clog2(RAM_DEPTH),
     parameter DIM_WIDTH = `DIM_WIDTH,
     parameter TILE_CNT_WIDTH = `TILE_CNT_WIDTH,
     parameter KERNEL_DIM_WIDTH = `KERNEL_DIM_WIDTH,
     parameter STRIDE_WIDTH = `STRIDE_WIDTH,
+    parameter PAD_WIDTH = `PAD_WIDTH,
     parameter LAYER_CNT_WIDTH = `LAYER_CNT_WIDTH,
     parameter SAMPLE_CNT_WIDTH = `SAMPLE_CNT_WIDTH,
     parameter QUANT_SCALE_WIDTH = `QUANT_SCALE_WIDTH,
@@ -88,7 +81,12 @@ module bcnn_top #(
     parameter POOL_CNT_WIDTH = `POOL_CNT_WIDTH,
     parameter VAR_OUT_WIDTH = 2*DATA_WIDTH,
     parameter IC_RAM_DEPTH = `IC_RAM_DEPTH,
-    parameter IC_ADDR_WIDTH = `IC_ADDR_WIDTH
+    parameter IC_ADDR_WIDTH = `IC_ADDR_WIDTH,
+    parameter WEIGHT_DEPTH = `WEIGHT_DEPTH,
+    parameter WADDR_WIDTH = $clog2(WEIGHT_DEPTH),
+    parameter BIAS_DEPTH = `BIAS_DEPTH,
+    parameter BADDR_WIDTH = $clog2(BIAS_DEPTH),
+    parameter WBANK_WIDTH = (PF > 1) ? $clog2(PF) : 1
 )(
     input wire clk, rst_n,
 
@@ -102,40 +100,35 @@ module bcnn_top #(
     input wire [LAYER_CNT_WIDTH-1:0] bayesian_layers_B,
     input wire [SAMPLE_CNT_WIDTH-1:0] total_samples_S,
 
-    // Layer geometry & operator config (per layer, from host)
-    input wire [DIM_WIDTH-1:0] H,
-    input wire [DIM_WIDTH-1:0] W,
-    input wire [TILE_CNT_WIDTH-1:0] C_tiles,
-    input wire [TILE_CNT_WIDTH-1:0] W_tiles,
-    input wire [DIM_WIDTH-1:0] L_frames,
-    input wire [KERNEL_DIM_WIDTH-1:0] KH,
-    input wire [KERNEL_DIM_WIDTH-1:0] KW,
-    input wire [KERNEL_DIM_WIDTH-1:0] KL,
-    input wire [STRIDE_WIDTH-1:0] stride,
-    input wire mode_3d,
-    input wire relu_en,
-    input wire sc_en,
-    input wire [POOL_MODE_WIDTH-1:0] pool_mode,
-    input wire signed [QUANT_SCALE_WIDTH-1:0] quant_scale,
-    input wire [QUANT_SHIFT_WIDTH-1:0] quant_shift,
-    input wire signed [QUANT_BIAS_WIDTH-1:0] quant_bias,
+    // Layer descriptor table (host writes before start_inference)
+    input wire desc_wr_en,
+    input wire [LAYER_CNT_WIDTH-1:0] desc_wr_addr,
+    input wire [`DESC_WIDTH-1:0] desc_wr_data,
+
+    // Weight memory (resident weights of every layer)
+    input wire weight_wr_en,
+    input wire [WBANK_WIDTH-1:0] weight_wr_bank,
+    input wire [WADDR_WIDTH-1:0] weight_wr_addr,
+    input wire [(PC*DATA_WIDTH)-1:0] weight_wr_data,
+
+    // Per-filter requantization parameters
+    input wire qparam_wr_en,
+    input wire [BADDR_WIDTH-1:0] qparam_wr_addr,
+    input wire signed [QUANT_SCALE_WIDTH-1:0] qparam_wr_scale,
+    input wire signed [QUANT_BIAS_WIDTH-1:0] qparam_wr_bias,
 
     // DRAM data ingress (AXI-stream style)
     input wire dram_data_valid,
     output wire dram_data_ready,
     input wire [(PC*DATA_WIDTH)-1:0] dram_data_in,
 
-    // DRAM weight ingress
-    input wire weight_push,
-    input wire [(PC*PF*DATA_WIDTH)-1:0] weight_din,
-    output wire weight_full,
-
-    // SC buffer input (ResNet skip connection)
+    // Shortcut operand (temporary port)
     input wire [(PF*PV*DATA_WIDTH)-1:0] sc_features_in,
 
     // Stage 2 PRNG re-seeding
     input wire load_seed,
     input wire [`LFSR_WIDTH-1:0] seed_in,
+    output wire sampler_ready,
 
     // UAMH Innovation 1: Uncertainty-Modulated Precision Storage
     input wire umps_en,
@@ -160,6 +153,8 @@ module bcnn_top #(
     output wire [(PF*PV*DATA_WIDTH)-1:0] layer_features_out,
     output wire layer_features_valid,
     output wire layer_done,
+    output wire [LAYER_CNT_WIDTH-1:0] current_layer,
+    output wire [SAMPLE_CNT_WIDTH-1:0] current_sample,
 
     // UMPS telemetry (compression ratio = ic_lines_cached x PF x PV / ic_bytes_used)
     output wire [IC_ADDR_WIDTH+1:0] ic_lines_cached,
@@ -180,10 +175,13 @@ module bcnn_top #(
 
     // Pipeline depth from a RAG read issue to the Stage 4 output:
     // BRAM(1) + MAC(1) + ACC(1) + QUANT(1) + RELU(1) + POOL(1) + DROPOUT(1)
+    // The drain adds margin for the IC write path (UMPS analyzer + packer).
     localparam PIPE_LATENCY = 7;
-    localparam PIPE_DRAIN = PIPE_LATENCY + 1;
+    localparam PIPE_DRAIN = PIPE_LATENCY + 4;
     localparam DRAIN_CNT_WIDTH = $clog2(PIPE_DRAIN + 1);
     localparam POOL_WIN_SIZE = 1 << POOL_CNT_WIDTH;
+    localparam LOG2_PF = $clog2(PF);
+    localparam QROW_WIDTH = (BADDR_WIDTH > LOG2_PF) ? (BADDR_WIDTH - LOG2_PF) : 1;
 
     // Controller states
     localparam ST_WIDTH = 3;
@@ -202,12 +200,14 @@ module bcnn_top #(
     reg src_replay;
 
     // Stage 1 wires
-    wire s1_dram_ready, s1_ingress_done;
+    wire s1_dram_ready, s1_ingress_done, s1_ingress_busy;
     wire s1_re_b_valid, s1_window_done, s1_layer_done;
     wire s1_read_issue, s1_last_window;
+    wire [WADDR_WIDTH-1:0] s1_w_addr;
+    wire [TILE_CNT_WIDTH-1:0] s1_f_tile;
     wire [(PF*PV*PC*DATA_WIDTH)-1:0] pe_data_out;
-    wire [(PV*PC*PF*DATA_WIDTH)-1:0] pe_weight_out;
-    wire weight_empty;
+    wire [(PF*PC*DATA_WIDTH)-1:0] wm_rd_data;
+    wire [(PF*PV*PC*DATA_WIDTH)-1:0] pe_weight_out = wm_rd_data;
 
     // Stage 2 wires
     wire [PF-1:0] sampler_mask_out;
@@ -217,6 +217,8 @@ module bcnn_top #(
     // Stage 3 wires
     wire [(PF*PV*DATA_WIDTH)-1:0] pe_features_out;
     wire pe_features_valid;
+    wire [(PF*QUANT_SCALE_WIDTH)-1:0] qp_scale_vec;
+    wire [(PF*QUANT_BIAS_WIDTH)-1:0] qp_bias_vec;
 
     // Stage 4 wires
     wire [(PF*PV*DATA_WIDTH)-1:0] stage4_features_out;
@@ -237,6 +239,52 @@ module bcnn_top #(
     wire ic_full;
 
     //--------------------------------------------------------------------------
+    // Layer descriptor table and the descriptor of the running layer
+    //--------------------------------------------------------------------------
+    wire [`DESC_WIDTH-1:0] desc_rd;
+    reg  [`DESC_WIDTH-1:0] cur;
+
+    layer_desc_table #(
+        .LAYER_CNT_WIDTH(LAYER_CNT_WIDTH),
+        .DESC_WIDTH(`DESC_WIDTH)
+    ) u_desc (
+        .clk(clk),
+        .wr_en(desc_wr_en),
+        .wr_addr(desc_wr_addr),
+        .wr_data(desc_wr_data),
+        .rd_addr_a(s5_layer_idx),
+        .rd_data_a(desc_rd),
+        .rd_addr_b(s5_layer_idx),
+        .rd_data_b()
+    );
+
+    // Fields of the running layer (zero-extended / truncated to RTL widths)
+    wire [DIM_WIDTH-1:0] cur_H_in = cur[`DESC_H_IN +: `DESC_DIM_W];
+    wire [DIM_WIDTH-1:0] cur_W_in = cur[`DESC_W_IN +: `DESC_DIM_W];
+    wire [DIM_WIDTH-1:0] cur_H_out = cur[`DESC_H_OUT +: `DESC_DIM_W];
+    wire [DIM_WIDTH-1:0] cur_W_out = cur[`DESC_W_OUT +: `DESC_DIM_W];
+    wire [TILE_CNT_WIDTH-1:0] cur_C_tiles = cur[`DESC_C_TILES +: `DESC_TILE_W];
+    wire [TILE_CNT_WIDTH-1:0] cur_F_tiles = cur[`DESC_F_TILES +: `DESC_TILE_W];
+    wire [KERNEL_DIM_WIDTH-1:0] cur_KH = cur[`DESC_KH +: `DESC_K_W];
+    wire [KERNEL_DIM_WIDTH-1:0] cur_KW = cur[`DESC_KW +: `DESC_K_W];
+    wire [STRIDE_WIDTH-1:0] cur_stride = cur[`DESC_STRIDE +: `DESC_STRIDE_W];
+    wire [PAD_WIDTH-1:0] cur_pad_t = cur[`DESC_PAD_T +: `DESC_PAD_W];
+    wire [PAD_WIDTH-1:0] cur_pad_l = cur[`DESC_PAD_L +: `DESC_PAD_W];
+    wire [WADDR_WIDTH-1:0] cur_w_base = cur[`DESC_W_BASE +: `DESC_ADDR_W];
+    wire [BADDR_WIDTH-1:0] cur_b_base = cur[`DESC_B_BASE +: `DESC_ADDR_W];
+    wire [QUANT_SHIFT_WIDTH-1:0] cur_shift = cur[`DESC_SHIFT +: `DESC_SHIFT_W];
+    wire cur_relu_in = cur[`DESC_RELU_IN];
+    wire cur_relu_out = cur[`DESC_RELU_OUT];
+    wire [POOL_MODE_WIDTH-1:0] cur_pool = cur[`DESC_POOL +: 2];
+    wire cur_sc_add = cur[`DESC_SC_ADD];
+    wire cur_egress = cur[`DESC_EGRESS];
+    wire desc_reuse = desc_rd[`DESC_REUSE];
+
+    // Ingress geometry is latched when an ingress starts
+    reg [DIM_WIDTH-1:0] ing_H, ing_W;
+    reg [TILE_CNT_WIDTH-1:0] ing_C_tiles;
+
+    //--------------------------------------------------------------------------
     // Layer-level Controller
     //--------------------------------------------------------------------------
     always @(posedge clk or negedge rst_n) begin
@@ -249,6 +297,10 @@ module bcnn_top #(
             layer_done_r <= 1'b0;
             ping_pong_sel <= 1'b0;
             src_replay <= 1'b0;
+            cur <= {`DESC_WIDTH{1'b0}};
+            ing_H <= {DIM_WIDTH{1'b0}};
+            ing_W <= {DIM_WIDTH{1'b0}};
+            ing_C_tiles <= {TILE_CNT_WIDTH{1'b0}};
         end else begin
             start_ingress_r <= 1'b0;
             start_compute_r <= 1'b0;
@@ -267,11 +319,20 @@ module bcnn_top #(
                         state <= S_IDLE;
                     end else if(!s5_eval_pending && (!s5_ic_read_en || sampler_mask_valid)) begin
                         // An early-exit decision pending blocks the next sample's layer
-                        // Layer N-B+1 of samples 2..S is fed from the IC buffer
+                        cur <= desc_rd;
+                        ing_H <= desc_rd[`DESC_H_IN +: `DESC_DIM_W];
+                        ing_W <= desc_rd[`DESC_W_IN +: `DESC_DIM_W];
+                        ing_C_tiles <= desc_rd[`DESC_C_TILES +: `DESC_TILE_W];
                         src_replay <= s5_ic_read_en;
-                        replay_load_r <= s5_ic_read_en;
-                        start_ingress_r <= 1'b1;
-                        state <= S_INGRESS;
+                        if(desc_reuse && !s5_ic_read_en) begin
+                            // Same input as the previous layer: read the same bank again
+                            state <= S_ARM;
+                        end else begin
+                            // Layer N-B+1 of samples 2..S is fed from the IC buffer
+                            replay_load_r <= s5_ic_read_en;
+                            start_ingress_r <= 1'b1;
+                            state <= S_INGRESS;
+                        end
                     end
                 end
                 S_INGRESS: begin
@@ -282,7 +343,9 @@ module bcnn_top #(
                 S_ARM: begin
                     // Need a mask in the FIFO before an MCD layer starts computing
                     if(!s5_mcd_en || sampler_mask_valid) begin
-                        ping_pong_sel <= ~ping_pong_sel; // read the bank just written
+                        if(!cur[`DESC_REUSE] || src_replay) begin
+                            ping_pong_sel <= ~ping_pong_sel; // read the bank just written
+                        end
                         start_compute_r <= 1'b1;
                         state <= S_COMPUTE;
                     end
@@ -314,6 +377,10 @@ module bcnn_top #(
     end
 
     assign busy = (state != S_IDLE);
+    assign eval_pending = s5_eval_pending;
+    assign layer_done = layer_done_r;
+    assign current_layer = s5_layer_idx;
+    assign current_sample = s5_sample_idx;
 
     //--------------------------------------------------------------------------
     // D13: inverted-dropout rescale. A layer whose input was masked (keep
@@ -324,10 +391,8 @@ module bcnn_top #(
     //--------------------------------------------------------------------------
     localparam [QUANT_SHIFT_WIDTH-1:0] KEEP_SHIFT = `N_LFSR;
     wire [QUANT_SHIFT_WIDTH-1:0] quant_shift_eff =
-        !s5_input_masked ? quant_shift :
-        (quant_shift >= KEEP_SHIFT) ? (quant_shift - KEEP_SHIFT) : {QUANT_SHIFT_WIDTH{1'b0}};
-    assign eval_pending = s5_eval_pending;
-    assign layer_done = layer_done_r;
+        !s5_input_masked ? cur_shift :
+        (cur_shift >= KEEP_SHIFT) ? (cur_shift - KEEP_SHIFT) : {QUANT_SHIFT_WIDTH{1'b0}};
 
     //--------------------------------------------------------------------------
     // Ingress source: DRAM, or the IC replay stream for layer N-B+1 (samples 2..S)
@@ -341,33 +406,38 @@ module bcnn_top #(
     assign dram_data_ready = src_replay ? s5_spill_req : s1_dram_ready;
 
     //--------------------------------------------------------------------------
-    // Weight reuse: one window of PF-filter weights is cached in the FIFO and
-    // recirculated for every output pixel, then drained by the last window.
-    // A single-step window keeps its word in the registered FIFO output.
+    // Per-filter scale / bias: the filter tile of each read is delayed two
+    // cycles and the registered memory read lands with the accumulator result
     //--------------------------------------------------------------------------
-    wire single_step_window = (KH == 1) && (KW == 1) && (C_tiles == 1) && (!mode_3d || (KL == 1));
-    reg weight_first, weight_pop_d1, last_window_d1;
-
-    wire weight_pop = s1_read_issue && (!single_step_window || weight_first);
-    wire recirc_push = weight_pop_d1 && !last_window_d1;
-    wire wb_push = recirc_push || weight_push;
-    wire [(PC*PF*DATA_WIDTH)-1:0] wb_din = recirc_push ? pe_weight_out[(PC*PF*DATA_WIDTH)-1:0] : weight_din;
-
+    reg [TILE_CNT_WIDTH-1:0] f_tile_d1, f_tile_d2;
     always @(posedge clk or negedge rst_n) begin
         if(!rst_n) begin
-            weight_first <= 1'b0;
-            weight_pop_d1 <= 1'b0;
-            last_window_d1 <= 1'b0;
+            f_tile_d1 <= {TILE_CNT_WIDTH{1'b0}};
+            f_tile_d2 <= {TILE_CNT_WIDTH{1'b0}};
         end else begin
-            if(start_compute_r) begin
-                weight_first <= 1'b1;
-            end else if(s1_read_issue) begin
-                weight_first <= 1'b0;
-            end
-            weight_pop_d1 <= weight_pop && !single_step_window;
-            last_window_d1 <= s1_last_window;
+            f_tile_d1 <= s1_f_tile;
+            f_tile_d2 <= f_tile_d1;
         end
     end
+    wire [QROW_WIDTH-1:0] qp_row = (cur_b_base >> LOG2_PF) + f_tile_d2;
+
+    quant_param_memory #(
+        .PF(PF),
+        .QUANT_SCALE_WIDTH(QUANT_SCALE_WIDTH),
+        .QUANT_BIAS_WIDTH(QUANT_BIAS_WIDTH),
+        .BIAS_DEPTH(BIAS_DEPTH),
+        .BADDR_WIDTH(BADDR_WIDTH)
+    ) u_qparams (
+        .clk(clk),
+        .wr_en(qparam_wr_en),
+        .wr_addr(qparam_wr_addr),
+        .wr_scale(qparam_wr_scale),
+        .wr_bias(qparam_wr_bias),
+        .rd_en(1'b1),
+        .rd_row(qp_row),
+        .scale_vec(qp_scale_vec),
+        .bias_vec(qp_bias_vec)
+    );
 
     //--------------------------------------------------------------------------
     // Pooling window sequencer (consecutive PE output pixels of one layer)
@@ -385,18 +455,21 @@ module bcnn_top #(
     wire pool_win_done = (pool_cnt == POOL_WIN_SIZE-1);
 
     // Stage 2 FIFO pops: replay dropout during replay ingress, Stage 4 otherwise
-    assign sampler_mask_pop = (s5_ic_read_en && (state != S_COMPUTE)) ? replay_mask_pop : stage4_mask_pop;
+    assign sampler_mask_pop = (src_replay && (state == S_INGRESS)) ? replay_mask_pop : stage4_mask_pop;
 
     //--------------------------------------------------------------------------
-    // STAGE 1: Smart Data Buffer & Smart Weight Buffer
+    // STAGE 1: Smart Data Buffer & Weight Memory
     //--------------------------------------------------------------------------
     smart_data_buffer #(
         .DATA_WIDTH(DATA_WIDTH),
+        .RAM_DEPTH(RAM_DEPTH),
         .ADDR_WIDTH(ADDR_WIDTH),
         .DIM_WIDTH(DIM_WIDTH),
         .TILE_CNT_WIDTH(TILE_CNT_WIDTH),
         .KERNEL_DIM_WIDTH(KERNEL_DIM_WIDTH),
         .STRIDE_WIDTH(STRIDE_WIDTH),
+        .PAD_WIDTH(PAD_WIDTH),
+        .WADDR_WIDTH(WADDR_WIDTH),
         .PC(PC),
         .PV(PV),
         .PF(PF)
@@ -404,44 +477,55 @@ module bcnn_top #(
         .clk(clk),
         .rst_n(rst_n),
         .ping_pong_sel(ping_pong_sel),
-        .H(H),
-        .W(W),
-        .L_frames(L_frames),
-        .C_tiles(C_tiles),
-        .W_tiles(W_tiles),
-        .KH(KH),
-        .KW(KW),
-        .KL(KL),
-        .stride(stride),
-        .mode_3d(mode_3d),
         .start_ingress(start_ingress_r),
+        .ing_H(ing_H),
+        .ing_W(ing_W),
+        .ing_C_tiles(ing_C_tiles),
         .dram_valid(ing_valid),
         .dram_data_in(ing_data),
         .dram_ready(s1_dram_ready),
         .ingress_done(s1_ingress_done),
+        .ingress_busy(s1_ingress_busy),
         .start_compute(start_compute_r),
+        .H_in(cur_H_in),
+        .W_in(cur_W_in),
+        .C_tiles(cur_C_tiles),
+        .H_out(cur_H_out),
+        .W_out(cur_W_out),
+        .F_tiles(cur_F_tiles),
+        .KH(cur_KH),
+        .KW(cur_KW),
+        .stride(cur_stride),
+        .pad_top(cur_pad_t),
+        .pad_left(cur_pad_l),
+        .w_base(cur_w_base),
+        .relu_in(cur_relu_in),
         .re_b_valid(s1_re_b_valid),
         .window_done(s1_window_done),
         .layer_done(s1_layer_done),
         .read_issue(s1_read_issue),
         .last_window(s1_last_window),
+        .w_addr(s1_w_addr),
+        .f_tile(s1_f_tile),
         .pe_data_out(pe_data_out)
     );
 
-    smart_weight_buffer #(
+    weight_memory #(
         .DATA_WIDTH(DATA_WIDTH),
         .PC(PC),
         .PF(PF),
-        .PV(PV)
-    ) u_stage1_weight (
+        .WEIGHT_DEPTH(WEIGHT_DEPTH),
+        .WADDR_WIDTH(WADDR_WIDTH),
+        .BANK_SEL_WIDTH(WBANK_WIDTH)
+    ) u_weights (
         .clk(clk),
-        .rst_n(rst_n),
-        .weight_push(wb_push),
-        .weight_din(wb_din),
-        .weight_full(weight_full),
-        .weight_pop(weight_pop),
-        .pe_weight_out(pe_weight_out),
-        .weight_empty(weight_empty)
+        .wr_en(weight_wr_en),
+        .wr_bank(weight_wr_bank),
+        .wr_addr(weight_wr_addr),
+        .wr_data(weight_wr_data),
+        .rd_en(s1_read_issue),
+        .rd_addr(s1_w_addr),
+        .rd_data(wm_rd_data)
     );
 
     //--------------------------------------------------------------------------
@@ -464,7 +548,8 @@ module bcnn_top #(
         .mask_valid(sampler_mask_valid),
         .mask_empty(),
         .mask_full(),
-        .mask_count()
+        .mask_count(),
+        .sampler_ready(sampler_ready)
     );
 
     //--------------------------------------------------------------------------
@@ -483,12 +568,12 @@ module bcnn_top #(
         .rst_n(rst_n),
         .valid_in(s1_re_b_valid),
         .window_done(s1_window_done),
-        .relu_en(relu_en),
+        .relu_en(cur_relu_out),
         .pe_data_in(pe_data_out),
         .pe_weight_in(pe_weight_out),
-        .quant_scale({PF{quant_scale}}),
+        .quant_scale(qp_scale_vec),
         .quant_shift(quant_shift_eff),
-        .quant_bias({PF{quant_bias}}),
+        .quant_bias(qp_bias_vec),
         .pe_features_out(pe_features_out),
         .features_valid(pe_features_valid)
     );
@@ -507,8 +592,8 @@ module bcnn_top #(
         .clk(clk),
         .rst_n(rst_n),
         .valid_in(pe_features_valid),
-        .sc_en(sc_en),
-        .pool_mode(pool_mode),
+        .sc_en(cur_sc_add),
+        .pool_mode(cur_pool),
         .pool_win_done(pool_win_done),
         .pool_step(pool_cnt),
         .mcd_en(s5_mcd_en),
@@ -525,7 +610,7 @@ module bcnn_top #(
     );
 
     assign layer_features_out = stage4_features_out;
-    assign layer_features_valid = stage4_valid_out;
+    assign layer_features_valid = stage4_valid_out && cur_egress;
 
     //--------------------------------------------------------------------------
     // STAGE 5: Cache & Reduction Engine
@@ -538,7 +623,8 @@ module bcnn_top #(
         .SAMPLE_CNT_WIDTH(SAMPLE_CNT_WIDTH),
         .IC_RAM_DEPTH(IC_RAM_DEPTH),
         .IC_ADDR_WIDTH(IC_ADDR_WIDTH),
-        .VAR_OUT_WIDTH(VAR_OUT_WIDTH)
+        .VAR_OUT_WIDTH(VAR_OUT_WIDTH),
+        .DIR_DEPTH(RAM_DEPTH)
     ) u_stage5 (
         .clk(clk),
         .rst_n(rst_n),

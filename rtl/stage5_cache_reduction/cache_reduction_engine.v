@@ -88,7 +88,9 @@ module cache_reduction_engine #(
     parameter IC_ADDR_WIDTH = `IC_ADDR_WIDTH,
     parameter REDUCER_ACCUM_WIDTH = `REDUCER_ACCUM_WIDTH,
     parameter VAR_ACCUM_WIDTH = `VAR_ACCUM_WIDTH,
-    parameter VAR_OUT_WIDTH = 2*DATA_WIDTH
+    parameter VAR_OUT_WIDTH = 2*DATA_WIDTH,
+    // Line directory size: a replayed map must fit Stage 1's data buffer
+    parameter DIR_DEPTH = `RAM_DEPTH
 )(
     input wire clk, rst_n, start_inference, layer_done,
 
@@ -172,7 +174,6 @@ module cache_reduction_engine #(
     localparam [OCC_WIDTH-1:0] IC_CAPACITY = IC_RAM_DEPTH*PF*PV;
 
     // Line directory: a replayed map must fit Stage 1's data buffer, so RAM_DEPTH lines
-    localparam DIR_DEPTH = `RAM_DEPTH;
     localparam DIR_IDX_W = $clog2(DIR_DEPTH+1);
     localparam INFLIGHT_W = 2; // IC reads in flight: BRAM (1) + unpacker (1)
 

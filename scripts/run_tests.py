@@ -33,13 +33,26 @@ def g(*patterns):
 def all_rtl():
     return g("rtl/stage1_buffers/*.v", "rtl/stage2_sampler/*.v",
              "rtl/stage3_pe_array/*.v", "rtl/stage4_functional/*.v",
-             "rtl/stage5_cache_reduction/*.v", "rtl/UAMH/*.v", "rtl/bcnn_top.v")
+             "rtl/stage5_cache_reduction/*.v", "rtl/UAMH/*.v",
+             "rtl/layer_desc_table.v", "rtl/bcnn_top.v")
 
 
-# name -> (sources, vvp plusargs, extra iverilog args)
+PY = sys.executable
+GOLDEN = "scripts/dronet_golden.py"
+
+
+def system(name, golden_args, plus=()):
+    """System test: generate golden data into sim/<name>, compile tb_dronet_top with it."""
+    d = "sim/" + name
+    return (all_rtl() + g("test_benches/tb_dronet_top.v"), ["+nodump"] + list(plus), ["-I", d],
+            [[PY, GOLDEN, "--out", d] + golden_args])
+
+
+# name -> (sources, vvp plusargs, extra iverilog args[, pre-commands])
 def tests():
     return {
-        "stage1": (g("rtl/stage1_buffers/*.v", "test_benches/tb_stage1_top.v"), [], []),
+        "stage1": (g("rtl/stage1_buffers/*.v", "test_benches/tb_stage1_top.v"), [], ["-I", "sim/rag_test"],
+                   [[PY, GOLDEN, "--rag-test", "--out", "sim/rag_test"]]),
         "adder": (g("rtl/stage3_pe_array/adder_tree.v", "test_benches/tb_adder_tree.v"), [], []),
         "params": (g("rtl/stage1_buffers/weight_memory.v", "rtl/stage3_pe_array/quant_param_memory.v",
                      "rtl/layer_desc_table.v", "test_benches/tb_param_memories.v"), [], []),
@@ -50,17 +63,24 @@ def tests():
         "stage5": (g("rtl/stage4_functional/dropout_engine.v", "rtl/UAMH/*.v",
                      "rtl/stage5_cache_reduction/*.v",
                      "test_benches/tb_cache_reduction_engine.v"), [], []),
-        "top": (all_rtl() + g("test_benches/tb_bcnn_top.v"), ["+nodump"], []),
-        "uamh": (all_rtl() + g("test_benches/tb_uamh_top.v"), ["+nodump"], []),
-        "bench": (all_rtl() + g("test_benches/tb_benchmark.v"), ["+nodump"], []),
+        # tb_bcnn_top / tb_uamh_top / tb_benchmark use the pre-descriptor ports: rewritten in Step 6
+        "convnet": system("dronet_convnet", ["--preset", "convnet", "--mask-per-layer"]),
+        "convnet_uamh": system("dronet_convnet", ["--preset", "convnet", "--mask-per-layer"],
+                               ["+umps", "+utag", "+early_exit"]),
     }
 
 
-def run(name, srcs, plus, extra):
+def run(name, srcs, plus, extra, pre=()):
     os.makedirs(OUT, exist_ok=True)
     exe = os.path.join(OUT, name + ".out")
     log = os.path.join(OUT, name + ".log")
     t0 = time.time()
+    for cmd in pre:
+        c = subprocess.run(cmd, capture_output=True, text=True)
+        if c.returncode != 0:
+            with open(log, "w") as f:
+                f.write(c.stdout + c.stderr)
+            return "GOLDEN FAIL", time.time() - t0, (c.stdout + c.stderr).strip().splitlines()[-5:]
     cmd = ["iverilog", "-I", "rtl", "-I", "data", "-g2005-sv"] + extra + ["-o", exe] + srcs
     c = subprocess.run(cmd, capture_output=True, text=True)
     if c.returncode != 0:
