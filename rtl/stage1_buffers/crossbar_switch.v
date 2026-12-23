@@ -27,7 +27,7 @@ module crossbar_switch #(
 
     input wire [(PC*PV*DATA_WIDTH)-1:0] raw_bank_data,
 
-    output reg [(PC*PV*DATA_WIDTH)-1:0] aligned_data
+    output wire [(PC*PV*DATA_WIDTH)-1:0] aligned_data
 );
     // No clock based - no delay
     assign aligned_data = enable ? raw_bank_data : {(PV * PC * DATA_WIDTH){1'b0}};
