@@ -23,6 +23,9 @@
 
 `include "bcnn_pkg.vh"
 
+// use_dsp = "no": otherwise Vivado folds the tree into the adders of the
+// multiplier DSPs, one long chain of PC additions in a single cycle (14 ns)
+(* use_dsp = "no" *)
 module adder_tree #(
     parameter PC = `PC,
     parameter LOG2_PC = $clog2(PC),
@@ -37,7 +40,7 @@ module adder_tree #(
     localparam P2 = 1 << LEVELS;          // PC rounded up to a power of two
     localparam NODES = 2*P2 - 1;
 
-    wire signed [OUT_WIDTH-1:0] node [0:NODES-1];
+    (* use_dsp = "no" *) wire signed [OUT_WIDTH-1:0] node [0:NODES-1];
 
     genvar i;
     generate
