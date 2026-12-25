@@ -35,7 +35,7 @@ def all_rtl():
     return g("rtl/stage1_buffers/*.v", "rtl/stage2_sampler/*.v",
              "rtl/stage3_pe_array/*.v", "rtl/stage4_functional/*.v",
              "rtl/stage5_cache_reduction/*.v", "rtl/UAMH/*.v",
-             "rtl/layer_desc_table.v", "rtl/bcnn_top.v")
+             "rtl/layer_desc_table.v", "rtl/bcnn_top.v", "rtl/axi/*.v")
 
 
 PY = sys.executable
@@ -43,10 +43,10 @@ SLOW = ("full",)
 GOLDEN = "scripts/dronet_golden.py"
 
 
-def system(name, golden_args, plus=()):
-    """System test: generate golden data into sim/<name>, compile tb_dronet_top with it."""
+def system(name, golden_args, plus=(), tb="tb_dronet_top.v"):
+    """System test: generate golden data into sim/<name>, compile the testbench with it."""
     d = "sim/" + name
-    return (all_rtl() + g("test_benches/tb_dronet_top.v"), ["+nodump"] + list(plus), ["-I", d],
+    return (all_rtl() + g("test_benches/" + tb), ["+nodump"] + list(plus), ["-I", d],
             [[PY, GOLDEN, "--out", d] + golden_args])
 
 
@@ -80,6 +80,13 @@ def tests():
                           ["+early_exit", "+ee_eps=300", "+expect_ee"]),
         "uamh_all": system("dronet_mini_s16_ic16", ["--preset", "mini", "--S", "16", "--ic-depth", "16"],
                            ["+umps", "+utag", "+early_exit", "+ee_eps=300", "+expect_ee", "+expect_spill"]),
+        # the same networks through the AXI ports only (bcnn_axi_top)
+        "axi_convnet": system("axi_convnet", ["--preset", "convnet"], tb="tb_axi_top.v"),
+        "axi_mini": system("axi_mini", ["--preset", "mini"], tb="tb_axi_top.v"),
+        "axi_spill": system("axi_mini_ic16", ["--preset", "mini", "--ic-depth", "16"],
+                            ["+utag", "+umps", "+expect_spill"], tb="tb_axi_top.v"),
+        "axi_ee": system("axi_convnet_s16", ["--preset", "convnet", "--S", "16"],
+                         ["+early_exit", "+ee_eps=300", "+expect_ee"], tb="tb_axi_top.v"),
         # full 200x200 DroNet in 10-row strips of layer 1 (about 10 minutes in Icarus)
         "full": system("dronet_full", ["--preset", "full", "--strip-rows", "10"], ["+perf"]),
         "mini_strips": system("dronet_mini_strips", ["--preset", "mini", "--strip-rows", "4"], ["+wstream", "+perf"]),

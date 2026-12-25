@@ -115,7 +115,7 @@ module tb_dronet_top;
         .utag_en(utag_en), .utag_zero_thresh(8'sd4), .utag_high_count_th(UTAG_HIGH_TH),
         .early_exit_en(early_exit_en), .early_exit_thresh(ee_eps), .early_exit_min_samples(EE_MIN),
         .mean_prediction(mean_prediction), .uncertainty_score(uncertainty_score), .reduction_done(reduction_done),
-        .layer_features_out(layer_features_out), .layer_features_valid(layer_features_valid),
+        .layer_features_out(layer_features_out), .layer_features_valid(layer_features_valid), .egress_stall(1'b0),
         .layer_done(layer_done), .current_layer(current_layer), .current_sample(current_sample),
         .sc_overflow(sc_overflow),
         .ic_lines_cached(ic_lines_cached), .ic_bytes_used(ic_bytes_used),

@@ -35,6 +35,11 @@ module tb_stage1_top;
     always #2.27 clk = ~clk;
 
     reg ping_pong_sel, start_ingress, start_compute, relu_in;
+    // Random pauses: the read sequence must be the same with and without them
+    reg stall;
+    integer stall_seed;
+    initial begin stall = 0; stall_seed = 7; end
+    always @(negedge clk) stall = ($urandom(stall_seed) % 4) == 0;
     reg dram_valid;
     reg [(PC*DW)-1:0] dram_data_in;
     reg [15:0] H_in, W_in, H_out, W_out;
@@ -56,7 +61,7 @@ module tb_stage1_top;
         .start_ingress(start_ingress), .ing_H(H_in), .ing_W(W_in), .ing_C_tiles(C_tiles),
         .dram_valid(dram_valid), .dram_data_in(dram_data_in), .dram_ready(dram_ready),
         .ingress_done(ingress_done), .ingress_busy(ingress_busy),
-        .start_compute(start_compute), .H_in(H_in), .W_in(W_in), .C_tiles(C_tiles),
+        .start_compute(start_compute), .stall(stall), .H_in(H_in), .W_in(W_in), .C_tiles(C_tiles),
         .H_out(H_out), .W_out(W_out), .F_tiles(F_tiles), .KH(KH), .KW(KW), .stride(stride),
         .pad_top(pad_top), .pad_left(pad_left), .w_base(w_base), .relu_in(relu_in),
         .re_b_valid(re_b_valid), .window_done(window_done), .layer_done(layer_done),

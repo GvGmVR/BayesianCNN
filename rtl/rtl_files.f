@@ -1,4 +1,4 @@
-# Every RTL source of bcnn_top, for  iverilog -c rtl/rtl_files.f  (works in Windows cmd)
+# Every RTL source of bcnn_axi_top and bcnn_top, for  iverilog -c rtl/rtl_files.f  (works in Windows cmd)
 rtl/stage1_buffers/crossbar_switch.v
 rtl/stage1_buffers/data_ingress_engine.v
 rtl/stage1_buffers/ram_bank.v
@@ -36,3 +36,5 @@ rtl/stage5_cache_reduction/mc_sample_controller.v
 rtl/stage5_cache_reduction/output_reducer.v
 rtl/layer_desc_table.v
 rtl/bcnn_top.v
+rtl/axi/axis_packet_fifo.v
+rtl/axi/bcnn_axi_top.v

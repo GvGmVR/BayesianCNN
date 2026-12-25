@@ -66,6 +66,7 @@ module smart_data_buffer #(
 
     // Compute (read bank)
     input wire start_compute,
+    input wire stall,                          // pauses the read address generator
     input wire [DIM_WIDTH-1:0] H_in,
     input wire [DIM_WIDTH-1:0] W_in,
     input wire [TILE_CNT_WIDTH-1:0] C_tiles,
@@ -176,6 +177,7 @@ module smart_data_buffer #(
         .clk(clk),
         .rst_n(rst_n),
         .start_layer(start_compute),
+        .stall(stall),
         .H_in(H_in),
         .W_in(W_in),
         .C_tiles(C_tiles),

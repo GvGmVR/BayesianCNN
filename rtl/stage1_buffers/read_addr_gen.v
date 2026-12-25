@@ -54,6 +54,7 @@ module read_addr_gen #(
     parameter WADDR_WIDTH      = `WEIGHT_ADDR_WIDTH
 )(
     input wire clk, rst_n, start_layer,
+    input wire stall,                          // 1 = issue no read this cycle, keep the position
     input wire [DIM_WIDTH-1:0] H_in,
     input wire [DIM_WIDTH-1:0] W_in,
     input wire [TILE_CNT_WIDTH-1:0] C_tiles,
@@ -149,7 +150,14 @@ module read_addr_gen #(
                         state <= STATE_READ;
                     end
                 end
-                STATE_READ: begin
+                STATE_READ: if(stall) begin
+                    // Output buffer nearly full: pause, reads already issued finish
+                    re_b <= 1'b0;
+                    pad <= 1'b0;
+                    window_done <= 1'b0;
+                    last_window <= 1'b0;
+                    layer_done <= 1'b0;
+                end else begin
                     // One read per cycle; every output flag belongs to this read
                     re_b <= 1'b1;
                     pad <= tap_pad;

@@ -27,6 +27,10 @@
 //                             layers compute (the write port is independent).
 //   - dram_data_valid, dram_data_in : layer input stream (PC bytes per beat,
 //                             (c_tile, h, w) order).
+//   - egress_stall          : 1 = issue no new reads. Beats already in the
+//                             pipeline still come out (fewer than 16), so the
+//                             receiver must raise it that early. Tie to 0 if
+//                             the receiver can take one beat every cycle.
 //   - load_seed, seed_in    : Stage 2 LFSR re-seeding (starts the warm-up).
 //   - umps_en, umps_thresh, utag_en, utag_zero_thresh, utag_high_count_th,
 //     early_exit_en, early_exit_thresh, early_exit_min_samples : UAMH
@@ -164,6 +168,7 @@ module bcnn_top #(
     // Layer egress (to DRAM / inspection)
     output wire [(PF*PV*DATA_WIDTH)-1:0] layer_features_out,
     output wire layer_features_valid,
+    input wire egress_stall,                   // pause compute: the egress buffer is nearly full
     output wire layer_done,
     output wire [LAYER_CNT_WIDTH-1:0] current_layer,
     output wire [SAMPLE_CNT_WIDTH-1:0] current_sample,
@@ -639,6 +644,7 @@ module bcnn_top #(
         .ingress_done(s1_ingress_done),
         .ingress_busy(s1_ingress_busy),
         .start_compute(start_compute_r),
+        .stall(egress_stall),
         .H_in(cur_H_in),
         .W_in(cur_W_in),
         .C_tiles(cur_C_tiles),
