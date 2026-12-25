@@ -157,9 +157,9 @@ module tb_axi_top;
             o_tready <= 1'b0; sp_tready <= 1'b0; pause = 0;
         end else begin
             if(pause > 0) pause = pause - 1;
-            else if(($urandom(seed) % 400) == 0) pause = 3000;
-            o_tready <= (pause == 0) && (($urandom(seed) % 3) != 0);
-            sp_tready <= ($urandom(seed_sp) % 3) != 0;
+            else if(({$random(seed)} % 400) == 0) pause = 3000;
+            o_tready <= (pause == 0) && (({$random(seed)} % 3) != 0);
+            sp_tready <= ({$random(seed_sp)} % 3) != 0;
         end
     end
 

@@ -156,9 +156,11 @@ Run on the laptop with Icarus Verilog 14 at commit `c09a547`. After the adder tr
 |---|---|
 | Default set | 21 of 21 pass |
 | Full 200×200 DroNet, S = 4 | All 9,640 output words, mean and variance exact. 646,268 cycles, which is 23 more than before: one more drain cycle for each of the 23 layers run. |
-| Mini DroNet through AXI | Two runs, 440 of 440 output words exact in each. The output buffer filled up and the accelerator paused for about 11,000 and 9,700 cycles, with no data lost. |
+| Mini DroNet through AXI | Two runs, 440 of 440 output words exact in each. The output buffer filled up and the accelerator paused for thousands of cycles, with no data lost. |
 | U-Tagging through AXI | 16 spilled lines went out and came back for every sample, results exact |
 | Early exit through AXI | Stopped after 8 of 16 samples, results exact |
+
+Vivado's own simulator (xsim) gives the same results for `tb_dronet_top`, `tb_axi_top`, `tb_convergence_monitor`, `tb_stage1_top` and `tb_processing_engine`, and compiles all the code as plain Verilog without errors.
 
 New tests:
 
@@ -204,7 +206,8 @@ These are estimates made before placement. Place and route adds wiring delay, so
 | `0f12a80` | Pipeline the early-exit check for 100 MHz | 2.4 |
 | `c09a547` | Add the AXI wrapper and let the accelerator pause | 2.5 |
 | `d939057` | Keep the adder tree out of the DSPs | 2.2, 5 |
-| next | Add docs/ | Documents 01 and 02 |
+| `5142290` | Add docs/: project specification and the AXI, DSP and timing round | Documents 01 and 02 |
+| next | Make the random test stimulus work in Vivado's simulator | 4 |
 
 ## 8. Using the new files in the Vivado test project
 
@@ -214,6 +217,13 @@ These are estimates made before placement. Place and route adds wiring delay, so
 add_files {D:/College/FYP/BCNN-UAMH/rtl/axi/bcnn_axi_top.v D:/College/FYP/BCNN-UAMH/rtl/axi/axis_packet_fifo.v}
 set_property top bcnn_axi_top [current_fileset]
 update_compile_order -fileset sources_1
+```
+
+To simulate the wrapper with the mini DroNet data that the project already has:
+
+```tcl
+add_files -fileset sim_1 D:/College/FYP/BCNN-UAMH/test_benches/tb_axi_top.v
+set_property top tb_axi_top [get_filesets sim_1]
 ```
 
 Synthesis of `bcnn_axi_top` works by itself. Implementation needs the block design, because the streams are internal connections and do not fit on the chip's pins.

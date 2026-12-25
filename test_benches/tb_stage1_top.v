@@ -39,7 +39,7 @@ module tb_stage1_top;
     reg stall;
     integer stall_seed;
     initial begin stall = 0; stall_seed = 7; end
-    always @(negedge clk) stall = ($urandom(stall_seed) % 4) == 0;
+    always @(negedge clk) stall = ({$random(stall_seed)} % 4) == 0;
     reg dram_valid;
     reg [(PC*DW)-1:0] dram_data_in;
     reg [15:0] H_in, W_in, H_out, W_out;

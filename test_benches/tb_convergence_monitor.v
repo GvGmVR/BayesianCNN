@@ -58,17 +58,17 @@ module monitor_check #(
         rst_n = 1;
         for(run=0; run<200; run=run+1) begin
             do_clear;
-            en = ($urandom(seed) % 8) != 0;
-            min_s = 2 + $urandom(seed) % 4;
-            thresh = (run % 10 == 0) ? 16'd0 : (run % 10 == 1) ? 16'hFFFF : $urandom(seed) % 400;
-            for(f=0; f<NCH; f=f+1) now[f] = $urandom(seed) % 65536;
+            en = ({$random(seed)} % 8) != 0;
+            min_s = 2 + {$random(seed)} % 4;
+            thresh = (run % 10 == 0) ? 16'd0 : (run % 10 == 1) ? 16'hFFFF : {$random(seed)} % 400;
+            for(f=0; f<NCH; f=f+1) now[f] = {$random(seed)} % 65536;
             for(s=1; s<=12; s=s+1) begin
-                step = $urandom(seed) % 3;
-                jump = ($urandom(seed) % 6) == 0;
+                step = {$random(seed)} % 3;
+                jump = ({$random(seed)} % 6) == 0;
                 for(f=0; f<NCH; f=f+1) begin
                     prev[f] = now[f];
-                    if(jump) now[f] = $urandom(seed) % 65536;
-                    else if(step != 0) now[f] = now[f] + ($urandom(seed) % 400) - 200;
+                    if(jump) now[f] = {$random(seed)} % 65536;
+                    else if(step != 0) now[f] = now[f] + ({$random(seed)} % 400) - 200;
                     if(now[f] < 0) now[f] = 0;
                     if(now[f] > 65535) now[f] = 65535;
                     cur[f*VW +: VW] = now[f];
