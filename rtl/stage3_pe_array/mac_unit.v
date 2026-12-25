@@ -14,11 +14,12 @@
 //
 // Architectural Outputs:
 //   - sum_out       : Registered ADDR_TREE_WIDTH-bit (22-bit) signed sum.
-//   - valid_out     : 1-cycle strobe indicating sum_out is valid.
+//   - valid_out     : 1-cycle strobe indicating sum_out is valid,
+//                     two cycles after valid_in.
 //
 // Description:
-//   Instantiates multiplier_array and adder_tree, registering the tree's final
-//   sum to ensure high clock timing closure.
+//   Instantiates multiplier_array (registered products) and adder_tree, and
+//   registers the tree's final sum. Latency: 2 cycles (product, sum).
 //==============================================================================
 
 `include "bcnn_pkg.vh"
@@ -38,6 +39,8 @@ module mac_unit #(
     output reg valid_out
 );
 
+    reg prod_valid;                            // valid_in aligned with the products
+
     //INternal bus between Multiplier array abd Adder tree
     wire [(PC*MULT_OUT_WIDTH-1):0] raw_prod_vec;
     wire signed [ADDR_TREE_WIDTH-1:0] tree_sum_comb;
@@ -48,6 +51,7 @@ module mac_unit #(
         .PC(PC),
         .MULT_OUT_WIDTH(MULT_OUT_WIDTH)
     ) u_mult_array (
+        .clk(clk),
         .data_vec(data_vec),
         .weight_vec(weight_vec),
         .prod_vec(raw_prod_vec)
@@ -68,10 +72,12 @@ module mac_unit #(
     always @(posedge clk or negedge rst_n) begin 
         if(!rst_n) begin 
             sum_out <= {ADDR_TREE_WIDTH{1'b0}};
+            prod_valid <= 1'b0;
             valid_out <= 1'b0;
         end else begin 
             sum_out <= tree_sum_comb;
-            valid_out <= valid_in;
+            prod_valid <= valid_in;
+            valid_out <= prod_valid;
         end
     end
     

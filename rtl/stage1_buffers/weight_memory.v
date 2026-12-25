@@ -20,7 +20,8 @@
 //               channel c of it the byte at c*DATA_WIDTH.
 //
 // Description:
-//   PF banks, each a simple dual-port RAM of WEIGHT_DEPTH words x PC bytes.
+//   PF banks, each a simple dual-port RAM of WEIGHT_DEPTH words x PC bytes,
+//   placed in UltraRAM (ram_style).
 //   Word address of a read = w_base + f_tile*steps_per_tile + step, where
 //   step walks (c_tile innermost, kw, kh) inside one output window; the RAG
 //   generates it. The write and read ports are independent, so the host may
@@ -54,7 +55,7 @@ module weight_memory #(
     genvar f;
     generate
         for(f=0; f<PF; f=f+1) begin : GEN_BANK
-            reg [WORD_W-1:0] mem [0:WEIGHT_DEPTH-1];
+            (* ram_style = "ultra" *) reg [WORD_W-1:0] mem [0:WEIGHT_DEPTH-1];
             reg [WORD_W-1:0] q;
             always @(posedge clk) begin
                 if(wr_en && (wr_bank == f)) begin

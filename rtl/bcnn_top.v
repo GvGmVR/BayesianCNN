@@ -61,7 +61,7 @@
 //   so its ingress is hidden. The RAG walks filter tiles outermost, so one input bank serves
 //   all F/PF tiles. The weight address and the filter tile travel with each
 //   read: the weight memory answers in the data BRAM's cycle, and the per-
-//   filter scale/bias row is read two cycles later so it reaches the
+//   filter scale/bias row is read three cycles later so it reaches the
 //   requantizer together with the accumulator result.
 //   Constraints: PF x PV == PC (a layer output beat is the next layer's input
 //   beat), PV = 1, RAM_DEPTH a power of two.
@@ -195,9 +195,9 @@ module bcnn_top #(
 );
 
     // Pipeline depth from a RAG read issue to the Stage 4 output:
-    // BRAM(1) + MAC(1) + ACC(1) + QUANT(1) + RELU(1) + POOL(1) + DROPOUT(1)
+    // BRAM(1) + MULT(1) + ADD(1) + ACC(1) + QUANT(1) + RELU(1) + POOL(1) + DROPOUT(1)
     // The drain adds margin for the IC write path (UMPS analyzer + packer).
-    localparam PIPE_LATENCY = 7;
+    localparam PIPE_LATENCY = 8;
     localparam PIPE_DRAIN = PIPE_LATENCY + 4;
     localparam DRAIN_CNT_WIDTH = $clog2(PIPE_DRAIN + 1);
     localparam TL_W = 2*DIM_WIDTH;             // pixels / lines of one filter tile
@@ -528,20 +528,22 @@ module bcnn_top #(
     assign dram_data_ready = src_replay ? s5_spill_req : s1_dram_ready;
 
     //--------------------------------------------------------------------------
-    // Per-filter scale / bias: the filter tile of each read is delayed two
+    // Per-filter scale / bias: the filter tile of each read is delayed three
     // cycles and the registered memory read lands with the accumulator result
     //--------------------------------------------------------------------------
-    reg [TILE_CNT_WIDTH-1:0] f_tile_d1, f_tile_d2;
+    reg [TILE_CNT_WIDTH-1:0] f_tile_d1, f_tile_d2, f_tile_d3;
     always @(posedge clk or negedge rst_n) begin
         if(!rst_n) begin
             f_tile_d1 <= {TILE_CNT_WIDTH{1'b0}};
             f_tile_d2 <= {TILE_CNT_WIDTH{1'b0}};
+            f_tile_d3 <= {TILE_CNT_WIDTH{1'b0}};
         end else begin
             f_tile_d1 <= s1_f_tile;
             f_tile_d2 <= f_tile_d1;
+            f_tile_d3 <= f_tile_d2;
         end
     end
-    wire [QROW_WIDTH-1:0] qp_row = (cur_b_base >> LOG2_PF) + f_tile_d2;
+    wire [QROW_WIDTH-1:0] qp_row = (cur_b_base >> LOG2_PF) + f_tile_d3;
 
     quant_param_memory #(
         .PF(PF),

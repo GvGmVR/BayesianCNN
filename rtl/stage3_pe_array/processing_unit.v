@@ -57,13 +57,16 @@ module processing_unit #(
     wire signed [ADDR_TREE_WIDTH-1:0] mac_sum;
     wire mac_valid;
 
-    reg window_done_d1;
+    // window_done follows the MAC latency (product register, sum register)
+    reg window_done_d1, window_done_d2;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             window_done_d1 <= 1'b0;
+            window_done_d2 <= 1'b0;
         end else begin
             window_done_d1 <= window_done;
+            window_done_d2 <= window_done_d1;
         end
     end
 
@@ -110,7 +113,7 @@ module processing_unit #(
         .rst_n(rst_n),
         .valid_in(mac_valid),
         .sum_in(mac_sum),
-        .window_done(window_done_d1),
+        .window_done(window_done_d2),
         .accum_out(accum_val),
         .accum_valid(accum_valid)
     );
