@@ -40,7 +40,8 @@
 //   variance. Requires VAR_ACCUM_WIDTH > REDUCER_ACCUM_WIDTH.
 //   Early exit (early_exit_en = 1): the division runs after every sample, by the
 //   number of samples s seen so far, so the running statistics are always exact.
-//   convergence_monitor compares them with the previous pass; if it triggers,
+//   convergence_monitor compares them with the previous pass (a pipelined check,
+//   log2(PF x PV) + 2 cycles, once per sample); if it triggers,
 //   the results are final with s_actual = s, otherwise accumulation continues.
 //   The last sample (s = S) always finalises directly. With early_exit_en = 0
 //   the division only runs for sample S, exactly as in the baseline.
@@ -91,7 +92,7 @@ module output_reducer #(
     reg [DIV_CNT_WIDTH-1:0] div_cnt;
     reg [SAMPLE_CNT_WIDTH-1:0] divisor;
     reg last_sample;
-    wire monitor_trigger;
+    wire monitor_trigger, monitor_valid;
 
     // Running statistics after each pass feed the convergence check
     convergence_monitor #(
@@ -109,6 +110,7 @@ module output_reducer #(
         .early_exit_en(early_exit_en),
         .early_exit_thresh(early_exit_thresh),
         .min_samples(early_exit_min_samples),
+        .decision_valid(monitor_valid),
         .early_exit_trigger(monitor_trigger),
         .variance_delta_out(variance_delta)
     );
@@ -161,17 +163,20 @@ module output_reducer #(
                     end
                 end
                 RED_EVAL: begin
-                    // convergence_monitor registers its decision on this edge
+                    // convergence_monitor takes the statistics on this edge
                     state <= RED_DECIDE;
                 end
                 RED_DECIDE: begin
-                    sample_decided <= 1'b1;
-                    if(monitor_trigger) begin
-                        early_exit_trigger <= 1'b1;
-                        reduction_done <= 1'b1;
-                        state <= RED_DONE;
-                    end else begin
-                        state <= RED_ACCUM;
+                    // The check is pipelined: wait for its decision
+                    if(monitor_valid) begin
+                        sample_decided <= 1'b1;
+                        if(monitor_trigger) begin
+                            early_exit_trigger <= 1'b1;
+                            reduction_done <= 1'b1;
+                            state <= RED_DONE;
+                        end else begin
+                            state <= RED_ACCUM;
+                        end
                     end
                 end
                 default: begin

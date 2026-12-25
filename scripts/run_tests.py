@@ -66,6 +66,7 @@ def tests():
         "stage5": (g("rtl/stage4_functional/dropout_engine.v", "rtl/UAMH/*.v",
                      "rtl/stage5_cache_reduction/*.v",
                      "test_benches/tb_cache_reduction_engine.v"), [], []),
+        "monitor": (g("rtl/UAMH/convergence_monitor.v", "test_benches/tb_convergence_monitor.v"), [], []),
         "convnet": system("dronet_convnet", ["--preset", "convnet"]),
         "convnet_uamh": system("dronet_convnet", ["--preset", "convnet"],
                                ["+umps", "+utag", "+early_exit"]),
