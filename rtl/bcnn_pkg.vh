@@ -17,12 +17,12 @@
 
 // Stage 1
 `define DATA_WIDTH 8
-`define RAM_DEPTH 1024
-`define ADDR_WIDTH 10 // $clog2(RAM_DEPTH=1024)
+`define RAM_DEPTH 8192
+`define ADDR_WIDTH 13 // $clog2(RAM_DEPTH=8192)
 
-`define PC 64 
+`define PC 16
 `define PV 1
-`define PF 64  
+`define PF 16
 
 `define DIM_WIDTH 16  // Width for H, W
 `define TILE_CNT_WIDTH  10   // Width for C_tiles, W_tiles, F_tiles - actually derived C/Pc and W/Pw
@@ -84,14 +84,14 @@
 `define LFSR_TAP3 100 // Polynomial used here: // Primitive Polynomial: x^128 + x^126 + x^101 + x^99 + 1
 `define LFSR_TAP4 98
 `define N_LFSR 1  // 50 PERCENT PROB
-`define SIPO_CNT_WIDTH 6  // count till 64
+`define SIPO_CNT_WIDTH 4  // $clog2(PF): count till 16
 `define MASK_FIFO_DEPTH 64 
 `define MASK_FIFO_ADDR 6  // 2^6 addresses in MASK_FIFO
 
 //stage 3
-`define LOG2_PC 6  // $clog2(PC) -> log2(64) = 6 levels (default only; Stage 3 modules derive it from PC)
+`define LOG2_PC 4  // $clog2(PC) -> log2(16) = 4 levels (default only; Stage 3 modules derive it from PC)
 `define MULT_OUT_WIDTH 16
-`define ADDR_TREE_WIDTH 22  // 16 bit + log2(64) (default only; Stage 3 modules derive MULT_OUT_WIDTH + $clog2(PC))
+`define ADDR_TREE_WIDTH 20  // 16 bit + log2(16) (default only; Stage 3 modules derive MULT_OUT_WIDTH + $clog2(PC))
 `define ACCUM_WIDTH 32
 `define QUANT_SCALE_WIDTH 16   // 16-bit fixed-point quantization scale multiplier
 `define QUANT_SHIFT_WIDTH 5
@@ -104,14 +104,16 @@
 `define POOL_MODE_AVG 2'b10
 `define POOL_WIN_SIZE 4    // 2x2 spatial pooling window (4 pixels)
 `define POOL_CNT_WIDTH 2   // $clog2(POOL_WIN_SIZE) = 2 bits (0 to 3)
+`define MAX_POOL_W 100     // widest conv output row that is pooled (DroNet conv1: 100)
+`define SC_DEPTH 1250      // shortcut buffer beats of PF bytes (DroNet block 1: 25*25*32 bytes)
 
 // Stage 5: Cache Reduction & Uncertainty Parameters
 
 `define MAX_SAMPLES 100         // Maximum Monte Carlo samples S
 `define SAMPLE_CNT_WIDTH 7           // $clog2(MAX_SAMPLES) (0 to 100)
 `define LAYER_CNT_WIDTH 6           // Supports up to 64 layers N
-`define IC_RAM_DEPTH 1024        // Depth of Intermediate-Layer Cache BRAM
-`define IC_ADDR_WIDTH 10          // $clog2(IC_RAM_DEPTH)
+`define IC_RAM_DEPTH 512         // Depth of Intermediate-Layer Cache BRAM
+`define IC_ADDR_WIDTH 9          // $clog2(IC_RAM_DEPTH)
 `define REDUCER_ACCUM_WIDTH 24          // Accumulator width for S samples: DATA_WIDTH + SAMPLE_CNT_WIDTH + margin
 `define VAR_ACCUM_WIDTH 32          // Variance sum-of-squares accumulator width
 

@@ -44,7 +44,7 @@ module functional_engine #(
     parameter PV = `PV,
     parameter POOL_MODE_WIDTH = `POOL_MODE_WIDTH,
     parameter DIM_WIDTH = `DIM_WIDTH,
-    parameter MAX_POOL_W = 256
+    parameter MAX_POOL_W = `MAX_POOL_W
 )(
     input wire clk, rst_n, valid_in, sc_en,
 

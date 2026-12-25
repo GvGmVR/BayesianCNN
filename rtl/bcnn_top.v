@@ -87,8 +87,8 @@ module bcnn_top #(
     parameter QUANT_SHIFT_WIDTH = `QUANT_SHIFT_WIDTH,
     parameter QUANT_BIAS_WIDTH = `QUANT_BIAS_WIDTH,
     parameter POOL_MODE_WIDTH = `POOL_MODE_WIDTH,
-    parameter MAX_POOL_W = 256,                // widest conv output row that is pooled
-    parameter SC_DEPTH = 1280,                 // shortcut buffer beats (PF x PV bytes each)
+    parameter MAX_POOL_W = `MAX_POOL_W,                // widest conv output row that is pooled
+    parameter SC_DEPTH = `SC_DEPTH,                 // shortcut buffer beats (PF x PV bytes each)
     parameter VAR_OUT_WIDTH = 2*DATA_WIDTH,
     parameter IC_RAM_DEPTH = `IC_RAM_DEPTH,
     parameter IC_ADDR_WIDTH = `IC_ADDR_WIDTH,

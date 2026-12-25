@@ -93,19 +93,19 @@ module tb_processing_engine;
         end
 
         // TEST CASE 2: 3x3 Sliding Window Convolution Math (9 steps)
-        $display("\n[TEST 2] Running 3x3 Window (9 steps) across 64 filters in parallel...");
+        $display("\n[TEST 2] Running 3x3 Window (9 steps) across %0d filters in parallel...", `PF);
         
         // Setup: Each channel pixel = 1, each weight = 1
-        // Dot product per step = 64 * (1 * 1) = 64
-        // Total 9 steps accumulator sum = 9 * 64 = 576
-        // Set scale=1, shift=3 (divide by 8): 576 / 8 = 72
+        // Dot product per step = PC * (1 * 1) = PC
+        // Total 9 steps accumulator sum = 9 * PC, scaled by 64/PC = 576 for any PC <= 64
+        // Set shift=3 (divide by 8): 576 / 8 = 72
 
-        quant_scale = 16'd1;
+        quant_scale = 64 / `PC;
         quant_shift = 5'd3;
         quant_bias = 32'sd0;
         relu_en=1'b1;
 
-        // Load constant 1s into all 64 data and weight channels
+        // Load constant 1s into all PC data and weight channels
         for(f=0;f<`PF;f=f+1)begin 
             for(c=0;c<`PC;c=c+1) begin 
                 pe_data_in[(f*`PC+c)*8 +:8] = 8'sd1;
@@ -130,19 +130,19 @@ module tb_processing_engine;
 
         filter0_out = pe_features_out[7:0];
         $display("  -> Computed Filter 0 Output: %d (Expected: 72)", filter0_out);
-        $display("  -> Computed Filter 63 Output: %d (Expected: 72)", pe_features_out[511:504]);
+        $display("  -> Computed Filter %0d Output: %d (Expected: 72)", `PF-1, pe_features_out[(`PF-1)*8 +: 8]);
 
         if(filter0_out !== 8'sd72) begin 
             $display("[ERROR] Filter 0 output mismatch! Expected 72, got %d", filter0_out);
             error_count = error_count + 1;
         end else begin 
-            $display("[TEST 2 PASSED] 64-Filter parallel MAC AND Accumulation verified.");
+            $display("[TEST 2 PASSED] Every-filter parallel MAC AND Accumulation verified.");
         end
 
         // TEST CASE 3: Negative Input & ReLU Activation Test
         $display("\n[TEST 3] Testing Negative Values with ReLU Active (relu_en = 1)...");
         #20;
-        // Data = 1, Weights = -2 -> 9 steps sum = 9 * 64 * (-2) = -1152
+        // Data = 1, Weights = -2 -> 9 steps sum = 9 * PC * (-2), scaled by 64/PC = -1152
         for(f=0;f<`PF;f=f+1)begin 
             for (c=0;c<`PF;c=c+1) begin 
                 pe_data_in[(f*`PC+c)*8 +:8] = 8'sd1;

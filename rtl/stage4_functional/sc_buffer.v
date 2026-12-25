@@ -36,7 +36,7 @@ module sc_buffer #(
     parameter DATA_WIDTH = `DATA_WIDTH,
     parameter PF = `PF,
     parameter PV = `PV,
-    parameter SC_DEPTH = 1280,
+    parameter SC_DEPTH = `SC_DEPTH,
     parameter SC_AW = $clog2(SC_DEPTH + 1)
 )(
     input wire clk, rst_n,
