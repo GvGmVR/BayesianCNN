@@ -7,7 +7,9 @@ rtl/axi/bcnn_axi_top.v.
     acc = Accelerator(ol)
     net = np.load("dronet_mini.npz")
     acc.load_network(net)
-    result = acc.run(net["inputs"], net["seed"])
+
+    result = acc.run_image(image)                    # one image in, answers out
+    result = acc.run(net["inputs"], net["seed"])     # test with prepared layer inputs
 """
 import time
 
@@ -25,6 +27,16 @@ BUSY, FINISHED, SAMPLER_READY, EARLY_EXIT = 0x1, 0x2, 0x4, 0x8
 OVERFLOWS = 0x700
 BEAT = 16         # bytes per stream beat
 CLOCK_HZ = 100e6  # clock of the design
+
+# Descriptor fields, first bit and width (see DESC_* in rtl/bcnn_pkg.vh)
+FIELDS = {"H_in": (0, 16), "W_in": (16, 16), "H_out": (32, 16), "W_out": (48, 16),
+          "C_tiles": (64, 10), "F_tiles": (74, 10), "stride": (92, 3), "pad_t": (95, 3),
+          "w_base": (107, 16), "pool": (146, 2), "reuse": (150, 1), "egress": (151, 1)}
+
+# AXI DMA registers of the sending and the receiving channel
+SEND, RECV = 0x00, 0x30
+DMA_STATUS, DMA_ADDRESS, DMA_LENGTH = 0x04, 0x18, 0x28
+DMA_IDLE, DMA_ERRORS = 0x2, 0x70
 
 
 class Accelerator:
@@ -76,6 +88,15 @@ class Accelerator:
         self.write(STREAM_MODE, 0)
         for layer in range(1, self.N + 1):
             self.write(WREADY, layer)
+        self.out_scale = net["out_scale"] if "out_scale" in net else None
+        self.pixel_codes = None
+        if "image_lut" in net:   # channels 0 and 1 of an input beat, as one 16-bit number
+            low, high = np.asarray(net["image_lut"]).view(np.uint8).astype("<u2")
+            self.pixel_codes = (low | high << 8).astype("<u2")
+        host_pool = int(net["host_pool"]) if "host_pool" in net else 0
+        self.plan = Plan(net["desc"], self.S, host_pool) if self.B == 1 else None
+        if self.plan:
+            self._allocate_frame_buffers()
 
     # -------------------------------------------------------------------- run
     def run(self, inputs, seed, timeout=10):
@@ -138,14 +159,189 @@ class Accelerator:
         if status & OVERFLOWS:
             raise RuntimeError("Buffer overflow in the accelerator, STATUS = 0x%03x" % status)
         samples = self.read(SAMPLES)
-        mean = np.array([self.read(MEAN + 4 * k) for k in range(4)], dtype="<u4").view("i1")
-        var = np.array([self.read(VAR + 4 * k) for k in range(8)], dtype="<u4").view("<u2")
+        result = self._statistics()
+        result.update({
+            "outputs": np.array(self.out_buf[:offset // BEAT]), "packet_beats": packets,
+            "samples": samples, "early_exit": bool(status & EARLY_EXIT),
+            "spilled_lines": self.read(SPILL_CNT), "total_ms": 1000 * seconds,
+        })
+        return result
+
+    # -------------------------------------------------- one image, all layers
+    def _allocate_frame_buffers(self):
+        """One buffer for each kind of data. PYNQ synchronises whole buffers
+        between the ARM's cache and the memory, so small ones save time."""
+        p = self.plan
+        new = lambda beats, cacheable: allocate(shape=(max(beats, 1), BEAT), dtype=np.uint8,
+                                                cacheable=cacheable)
+        self.image_buf = new(p.height * p.width, True)     # pixels, one per beat
+        self.image_buf[:] = 0
+        self.strip_buf = new(p.strip_beats, True)          # layer 1 output, as it arrives
+        self.joined_buf = new(p.joined_beats, True)        # the same as one map, for the next layer
+        self.map = np.zeros((p.strip_tiles, p.map_rows, p.map_columns, BEAT), dtype=np.int8)
+        self.layer_buf = new(p.layer_beats, False)         # other layers: the ARM never reads them
+        self.sample_buf = new(self.S, False)               # last layer, one beat per sample
+        self.buffers = {"image": self.image_buf, "strips": self.strip_buf, "joined": self.joined_buf,
+                        "layers": self.layer_buf, "samples": self.sample_buf}
+        self.dma_ready = False
+
+    def run_image(self, image, seed=None, timeout=1, keep_outputs=False):
+        """Runs one image through all layers.
+
+        image: height x width. uint8 camera pixels are translated with the
+        network's image_lut; int8 values go into channel 0 as they are.
+        seed: four 32-bit words to repeat the same random masks. Without it,
+        the random generator just continues, which is right for a camera.
+        keep_outputs: also return every layer output, to compare with check().
+        """
+        p = self.plan
+        if p is None:
+            raise ValueError("run_image needs a network with exactly one Bayesian layer")
+        if image.shape != (p.height, p.width):
+            raise ValueError("The image must be %d x %d pixels" % (p.height, p.width))
+        if image.dtype == np.uint8:
+            if self.pixel_codes is None:
+                raise ValueError("This network has no image_lut, so it needs an int8 image")
+        elif image.dtype != np.int8:
+            raise ValueError("The image must be uint8 or int8")
+        self._require_idle()
+        if not self.dma_ready:
+            self._reset_dma(self.dma)
+        self.dma_ready = False
+        self.write(IRQ_STAT, 1)
+        if seed is None:
+            self.write(CTRL, CTRL_FLUSH)
+        else:
+            for k in range(4):
+                self.write(SEED + 4 * k, int(seed[k]))
+            self.write(CTRL, CTRL_LOAD_SEED | CTRL_FLUSH)
+            time.sleep(0.001)
+
+        t0 = time.perf_counter()
+        # one pixel per beat, in channels 0 and 1; the other channels stay zero
+        pixels = image.reshape(-1)
+        codes = self.pixel_codes[pixels] if image.dtype == np.uint8 else pixels.astype(np.uint8)
+        self.image_buf.view("<u2")[:, 0] = codes
+        self.image_buf.flush()
+        t1 = time.perf_counter()
+        received, joining = self._run_layers(t1 + timeout)
+        t2 = time.perf_counter()
+
+        status = self.read(STATUS)
+        if status & OVERFLOWS:
+            raise RuntimeError("Buffer overflow in the accelerator, STATUS = 0x%03x" % status)
+        samples = received - p.first_sample_packet
+        self.dma_ready = samples == self.S   # after an early exit the DMA still waits for a sample
+        result = self._statistics()
+        values = np.array(self.sample_buf[:samples]).view(np.int8)
+        result.update(sample_outputs=values, samples=samples, early_exit=bool(status & EARLY_EXIT))
+        if self.out_scale is not None:
+            real = values[:, :2].astype(np.float64) * self.out_scale   # int8 cannot hold -(-128)
+            steering, collision = real[:, 0], 1 / (1 + np.exp(-real[:, 1]))
+            result.update(steering=float(steering.mean()), steering_std=float(steering.std()),
+                          collision=float(collision.mean()), collision_std=float(collision.std()))
+        t3 = time.perf_counter()
+        result.update(prepare_ms=1000 * (t1 - t0), layers_ms=1000 * (t2 - t1),
+                      joining_ms=1000 * joining, results_ms=1000 * (t3 - t2),
+                      total_ms=1000 * (t3 - t0))
+        if keep_outputs:
+            result["outputs"] = np.concatenate([
+                self.strip_buf, self.layer_buf[:p.layer_beats], self.sample_buf[:samples]])
+            result["packet_beats"] = [beats for _, _, beats in p.packets[:received]]
+        return result
+
+    def _run_layers(self, deadline):
+        """Feeds every layer and collects every output. Returns the number of
+        packets received and the seconds spent on joining strips."""
+        p, dma = self.plan, self.dma
+        received = sent = 0
+        joining = 0.0
+        sending = False
+        self._start_dma(RECV, *p.packets[0])
+        self.write(CTRL, CTRL_START)
+        while received < len(p.packets):
+            state = dma.read(RECV + DMA_STATUS)
+            if state & DMA_ERRORS:
+                self._dma_failed("receiving", state)
+            if state & DMA_IDLE:              # a layer output has arrived
+                name, start, beats = p.packets[received]
+                if dma.read(RECV + DMA_LENGTH) != beats * BEAT:
+                    self._dma_failed("receiving (wrong length)", state)
+                received += 1
+                if received < len(p.packets):
+                    self._start_dma(RECV, *p.packets[received])
+                if name == "strips":
+                    t = time.perf_counter()
+                    self._join_strip(received - 1)
+                    joining += time.perf_counter() - t
+            if sent < len(p.feeds) and received >= p.feeds[sent][0]:
+                state = dma.read(SEND + DMA_STATUS) if sending else DMA_IDLE
+                if state & DMA_ERRORS:
+                    self._dma_failed("sending", state)
+                if state & DMA_IDLE:          # the next layer's input is complete
+                    self._start_dma(SEND, *p.feeds[sent][1:])
+                    sending = True
+                    sent += 1
+            if received > p.first_sample_packet and self.read(STATUS) & EARLY_EXIT:
+                if received == p.first_sample_packet + self.read(SAMPLES):
+                    break
+            if time.perf_counter() > deadline:
+                self._timeout("running the image")
+        while not self.read(STATUS) & FINISHED:
+            if time.perf_counter() > deadline:
+                self._timeout("waiting for the result")
+        return received, joining
+
+    def _join_strip(self, index):
+        """Layer 1 works in strips. A strip arrives as [tile][row][column]; the
+        next layer wants all rows of tile 0 first, then all rows of tile 1.
+        With host_pool = 3, the 3x3 max pooling with stride 2 is done here too,
+        because the accelerator only has 2x2 pooling."""
+        p = self.plan
+        first, rows = p.strip_rows[index]
+        _, start, beats = p.packets[index]
+        self.strip_buf.invalidate()
+        strip = self.strip_buf[start:start + beats].view(np.ndarray).view(np.int8)
+        strip = strip.reshape(p.strip_tiles, rows, p.map_columns, BEAT)
+        joined = self.joined_buf.view(np.ndarray).view(np.int8)
+        if not p.host_pool:
+            joined.reshape(self.map.shape)[:, first:first + rows] = strip
+        else:
+            self.map[:, first:first + rows] = strip
+            begin = max(0, (first - 1) // 2)       # pooled rows that became complete
+            end = pooled(first + rows)
+            m = self.map[:, 2 * begin:2 * end + 1]
+            m = np.maximum(np.maximum(m[:, 0:-2:2], m[:, 1:-1:2]), m[:, 2::2])
+            last = 2 * pooled(p.map_columns)
+            m = m[:, :, :last + 1]
+            joined = joined.reshape(p.strip_tiles, pooled(p.map_rows), pooled(p.map_columns), BEAT)
+            np.maximum(np.maximum(m[:, :, 0:-2:2], m[:, :, 1:-1:2]), m[:, :, 2::2],
+                       out=joined[:, begin:end])
+        if index == len(p.strip_rows) - 1:
+            self.joined_buf.flush()
+
+    def _start_dma(self, channel, name, start, beats):
+        address = self.buffers[name].physical_address + start * BEAT
+        self.dma.write(channel + DMA_ADDRESS, address & 0xFFFFFFFF)
+        self.dma.write(channel + DMA_ADDRESS + 4, address >> 32)
+        self.dma.write(channel + DMA_LENGTH, beats * BEAT)
+
+    def _dma_failed(self, what, state):
+        raise RuntimeError("DMA error while %s, DMA status 0x%x. Load the overlay again." % (what, state))
+
+    def waiting_ms(self):
+        """Time of the last run in which the accelerator waited for the ARM to
+        send a layer input: loading time beyond one beat per clock cycle."""
+        loading = self.layer_cycles()[:, 0]
+        beats = np.array(self.plan.input_beats)
+        return float(np.maximum(loading - beats, 0).sum()) * 1000 / CLOCK_HZ
+
+    def _statistics(self):
         cycles = self.read(CYCLES)
         return {
-            "outputs": np.array(self.out_buf[:offset // BEAT]), "packet_beats": packets,
-            "mean": mean, "var": var, "samples": samples,
-            "early_exit": bool(status & EARLY_EXIT), "spilled_lines": self.read(SPILL_CNT),
-            "cycles": cycles, "accelerator_ms": 1000 * cycles / CLOCK_HZ, "total_ms": 1000 * seconds,
+            "mean": np.array([self.read(MEAN + 4 * k) for k in range(4)], dtype="<u4").view("i1"),
+            "var": np.array([self.read(VAR + 4 * k) for k in range(8)], dtype="<u4").view("<u2"),
+            "cycles": cycles, "accelerator_ms": 1000 * cycles / CLOCK_HZ,
         }
 
     def layer_cycles(self):
@@ -187,6 +383,87 @@ class Accelerator:
             "weight beats %d. Load the overlay again before the next try."
             % (what, self.read(STATUS), position & 0x3F, position >> 8 & 0x7F,
                self.read(IN_CNT), self.read(OUT_CNT), self.read(WEIGHT_CNT)))
+
+
+def pooled(size):
+    """Rows or columns left after 3x3 pooling with stride 2 and no padding."""
+    return (size - 3) // 2 + 1
+
+
+class Plan:
+    """Works out from the layer descriptors which data goes where.
+
+    feeds:   (packets needed before, buffer, first beat, beats) per layer input
+    packets: (buffer, first beat, beats) per layer output
+    """
+
+    def __init__(self, desc, samples, host_pool=0):
+        if host_pool not in (0, 3):
+            raise ValueError("Only 3x3 pooling is supported on the ARM")
+        layers = [self._unpack(words) for words in desc]
+        self.host_pool = host_pool
+        self.feeds, self.packets, self.strip_rows, self.input_beats = [], [], [], []
+        self.width, self.strip_tiles = layers[0]["W_in"], layers[0]["F_tiles"]
+        self.map_columns = layers[0]["W_out"] // (2 if layers[0]["pool"] else 1)
+        self.height = self.map_rows = self.strip_beats = self.layer_beats = 0
+        conv_row = 0             # first convolution row of the current strip
+        source = None            # latest complete layer output: (buffer, first beat, beats)
+        for number, d in enumerate(layers, start=1):
+            half = 2 if d["pool"] else 1
+            rows, columns = d["H_out"] // half, d["W_out"] // half
+            out_beats = d["F_tiles"] * rows * columns
+            in_beats = d["C_tiles"] * d["H_in"] * d["W_in"]
+            self.input_beats.append(0 if d["reuse"] else in_beats)
+            if d["w_base"] == layers[0]["w_base"]:     # layer 1, possibly in several strips
+                first_row = conv_row * d["stride"] - layers[0]["pad_t"] + d["pad_t"]
+                self.feeds.append((0, "image", first_row * self.width, in_beats))
+                self.height = first_row + d["H_in"]
+                self.packets.append(("strips", self.strip_beats, out_beats))
+                self.strip_rows.append((conv_row // half, rows))
+                self.strip_beats += out_beats
+                conv_row += d["H_out"]
+                self.map_rows += rows
+                self.joined_beats = self.strip_beats
+                if host_pool:
+                    self.joined_beats = self.strip_tiles * pooled(self.map_rows) * pooled(self.map_columns)
+                source = ("joined", 0, self.joined_beats)
+                continue
+            if not d["reuse"]:
+                if source[2] != in_beats:
+                    raise ValueError("Layer %d does not take the previous layer's output" % number)
+                self.feeds.append((len(self.packets),) + source)
+            if number == len(layers):
+                self.first_sample_packet = len(self.packets)
+                self.packets += [("samples", s, 1) for s in range(samples)]
+            elif d["egress"]:
+                source = ("layers", self.layer_beats, out_beats)
+                self.packets.append(source)
+                self.layer_beats += out_beats
+
+    @staticmethod
+    def _unpack(words):
+        value = sum(int(word) << (32 * k) for k, word in enumerate(words))
+        return {name: value >> first & ((1 << width) - 1) for name, (first, width) in FIELDS.items()}
+
+    def stored_image(self, net):
+        """Takes the test image back out of the prepared layer inputs."""
+        image = np.zeros(self.height * self.width, dtype=np.int8)
+        position = 0
+        for _, name, start, beats in self.feeds:
+            if name == "image":
+                image[start:start + beats] = net["inputs"][position:position + beats, 0].view(np.int8)
+                position += beats
+        return image.reshape(self.height, self.width)
+
+
+def load_photo(path):
+    """Reads a picture the way DroNet was trained: grey, 320 x 240 pixels, then
+    the 200 x 200 pixels in the middle of the bottom edge."""
+    import cv2
+    grey = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+    if grey is None:
+        raise FileNotFoundError(path)
+    return cv2.resize(grey, (320, 240))[40:240, 60:260]
 
 
 def check(net, result):
