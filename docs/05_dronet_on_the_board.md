@@ -12,7 +12,7 @@ The final goal is a small camera car that drives with DroNet on our own accelera
 |---|---|
 | Does the chip calculate correctly? | **Yes.** All layer outputs are correct for the test network, and mean and variance are exact for all 8 real images |
 | Does one image run through all layers by itself? | **Yes** |
-| Is it fast enough? | **Yes for now.** 14.0 ms per image, about 71 images per second without the camera |
+| Is it fast enough? | **Yes.** 8.64 ms per image with the faster driver, 116 images per second without the camera. The first driver took 14.01 ms |
 | Is steering plausible? | **Yes.** It is close to the original DroNet for most of the 8 images |
 | Can the car trust the collision value? | **Not yet.** DroNet misses a person who stands a few steps away, and has not been trained indoors |
 | Can the car trust the uncertainty? | **No.** This is the main thing that failed |
@@ -37,7 +37,7 @@ The final goal is a small camera car that drives with DroNet on our own accelera
 
 "Original" is the Keras DroNet without dropout.
 
-### 3.2 Time per image (median of 50)
+### 3.2 Time per image with the first driver (median of 50)
 
 | Part | Time |
 |---|---|
@@ -145,11 +145,25 @@ The driver compiles `bcnn_fast.c` with `gcc` on the board when it is imported. I
 - The C file was also compiled for the processor type of the board and gave the right result in an emulator.
 - With the real Verilog in simulation: the full test network is correct in every layer. Mean and variance are exact for all 8 real images, for images 6 and 7 with UMPS and U-Tagging on. Early exit is correct too.
 
-**Not known yet:** the time on the board. About 10 ms per image is an estimate. Step 4 of `dronet_image.ipynb` measures it.
+**Result on the board, 31 December (median of 50 images):**
+
+| Part | First driver | Faster driver |
+|---|---|---|
+| **Whole image** | 14.01 ms (slowest 14.70) | **8.64 ms** (slowest 9.18) |
+| ARM writes the image into memory | 1.36 ms | 0.35 ms |
+| All layers | 11.72 ms | 7.44 ms |
+| - accelerator, from start to finish | 10.62 ms | 7.17 ms |
+| - of that, waiting for a layer input | 1.77 ms | 0.57 ms |
+| - ARM joins and pools layer 1, partly at the same time | 6.66 ms | 2.30 ms |
+| ARM reads the results | 0.93 ms | 0.84 ms |
+| Images per second | 71 | 116 |
+
+All layers of the test network PASS, and mean and variance are exact for all 8 real images. The ARM now needs about 0.23 ms per strip, less than the 0.50 ms of the accelerator. The accelerator takes 7.17 ms, against 6.63 ms in simulation. Almost all of the difference is waiting for layer inputs.
+
+3×3 pooling in the Verilog is therefore not needed for speed. It would save at most part of the remaining 0.57 ms of waiting, and the extra rows would cost the accelerator about 0.45 ms.
 
 ## 8. Next steps
 
-1. Run `dronet_image.ipynb` with the new driver and note the times.
-2. Retrain DroNet with whole-filter dropout, so that the uncertainty becomes useful (section 4.2).
-3. Add indoor pictures, first from public datasets.
-4. Put 3×3 pooling into the Verilog only if the driver is still too slow.
+1. Retrain DroNet with whole-filter dropout, so that the uncertainty becomes useful (section 4.2).
+2. Add indoor pictures, first from public datasets.
+3. Connect the camera and measure the time from camera to steering value.
