@@ -31,7 +31,7 @@ image ─► layer 1 in 10 strips ─► join and pool ─► layer 11 ─► ..
 | All other layers | Nothing: the output already has the order of the next input | DMA alone, the ARM never touches the data |
 | Padding, shortcuts, ReLU, dropout | | Accelerator |
 
-The ARM joins and pools a strip while the accelerator already works on the next one. Only the last strip makes the accelerator wait.
+The ARM joins and pools a strip while the accelerator already works on the next one. *Correction, 31 December:* on the board, this work was slower than the accelerator and made it wait. Document 05 has the measurements and the fix.
 
 ## 3. What was added
 

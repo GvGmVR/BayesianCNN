@@ -11,6 +11,9 @@ rtl/axi/bcnn_axi_top.v.
     result = acc.run_image(image)                    # one image in, answers out
     result = acc.run(net["inputs"], net["seed"])     # test with prepared layer inputs
 """
+import ctypes
+import os
+import subprocess
 import time
 
 import numpy as np
@@ -39,6 +42,29 @@ DMA_STATUS, DMA_ADDRESS, DMA_LENGTH = 0x04, 0x18, 0x28
 DMA_IDLE, DMA_ERRORS = 0x2, 0x70
 
 
+def _load_fast():
+    """Compiles bcnn_fast.c next to this file. Returns None if that fails."""
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bcnn_fast.c")
+    library = source[:-2] + ".so"
+    try:
+        if not os.path.exists(library) or os.path.getmtime(library) < os.path.getmtime(source):
+            subprocess.run(["gcc", "-O3", "-shared", "-fPIC", "-o", library, source],
+                           check=True, stderr=subprocess.PIPE)
+        fast = ctypes.CDLL(library)
+    except (OSError, subprocess.CalledProcessError) as error:
+        print("bcnn_fast.c could not be compiled, so numpy is used and images take longer:",
+              getattr(error, "stderr", None) or error)
+        return None
+    pointer, number = ctypes.c_void_p, ctypes.c_int32
+    fast.write_image.argtypes = [pointer, number, pointer, pointer]
+    fast.copy_rows.argtypes = fast.pool_rows.argtypes = [pointer, number, number, number, pointer]
+    fast.write_image.restype = fast.copy_rows.restype = fast.pool_rows.restype = None
+    return fast
+
+
+FAST = _load_fast()
+
+
 class Accelerator:
     def __init__(self, overlay, max_output_beats=65536, max_spill_beats=512):
         self.regs = overlay.accel
@@ -57,7 +83,7 @@ class Accelerator:
         """Writes descriptors, scales, biases, settings and weights."""
         self._require_idle()
         self.N, self.B, self.S = int(net["N"]), int(net["B"]), int(net["S"])
-        self.utag = utag
+        self.utag, self.early_exit = utag, early_exit
         for layer, words in enumerate(net["desc"], start=1):
             for k, word in enumerate(words):
                 self.write(DESC + 4 * k, int(word))
@@ -174,15 +200,22 @@ class Accelerator:
         p = self.plan
         new = lambda beats, cacheable: allocate(shape=(max(beats, 1), BEAT), dtype=np.uint8,
                                                 cacheable=cacheable)
-        self.image_buf = new(p.height * p.width, True)     # pixels, one per beat
+        # pixels, one per beat; the C function writes whole beats, which needs no cache
+        self.image_buf = new(p.height * p.width, FAST is None)
         self.image_buf[:] = 0
-        self.strip_buf = new(p.strip_beats, True)          # layer 1 output, as it arrives
-        self.joined_buf = new(p.joined_beats, True)        # the same as one map, for the next layer
-        self.map = np.zeros((p.strip_tiles, p.map_rows, p.map_columns, BEAT), dtype=np.int8)
+        self.strip_bufs = [new(beats, True) for name, _, beats in p.packets if name.startswith("strip")]
+        self.joined_buf = new(p.joined_beats, True)        # layer 1 output as one map
         self.layer_buf = new(p.layer_beats, False)         # other layers: the ARM never reads them
         self.sample_buf = new(self.S, False)               # last layer, one beat per sample
-        self.buffers = {"image": self.image_buf, "strips": self.strip_buf, "joined": self.joined_buf,
+        self.buffers = {"image": self.image_buf, "joined": self.joined_buf,
                         "layers": self.layer_buf, "samples": self.sample_buf}
+        self.buffers.update(("strip%d" % k, buf) for k, buf in enumerate(self.strip_bufs))
+        self.addresses = {name: buf.physical_address for name, buf in self.buffers.items()}
+        # where each row of the layer 1 output is, for each tile
+        self.row_address = np.zeros((p.strip_tiles, p.map_rows), dtype=np.uint64)
+        for buf, (first, rows) in zip(self.strip_bufs, p.strip_rows):
+            row = np.arange(p.strip_tiles * rows).reshape(p.strip_tiles, rows)
+            self.row_address[:, first:first + rows] = buf.ctypes.data + row * p.map_columns * BEAT
         self.dma_ready = False
 
     def run_image(self, image, seed=None, timeout=1, keep_outputs=False):
@@ -219,10 +252,14 @@ class Accelerator:
 
         t0 = time.perf_counter()
         # one pixel per beat, in channels 0 and 1; the other channels stay zero
-        pixels = image.reshape(-1)
-        codes = self.pixel_codes[pixels] if image.dtype == np.uint8 else pixels.astype(np.uint8)
-        self.image_buf.view("<u2")[:, 0] = codes
-        self.image_buf.flush()
+        pixels = np.ascontiguousarray(image).reshape(-1)
+        codes = self.pixel_codes if image.dtype == np.uint8 else np.arange(256, dtype="<u2")
+        if FAST:
+            FAST.write_image(pixels.ctypes.data, pixels.size, codes.ctypes.data,
+                             self.image_buf.ctypes.data)
+        else:
+            self.image_buf.view("<u2")[:, 0] = codes[pixels.view(np.uint8)]
+            self.image_buf.flush()
         t1 = time.perf_counter()
         received, joining = self._run_layers(t1 + timeout)
         t2 = time.perf_counter()
@@ -245,44 +282,53 @@ class Accelerator:
                       joining_ms=1000 * joining, results_ms=1000 * (t3 - t2),
                       total_ms=1000 * (t3 - t0))
         if keep_outputs:
-            result["outputs"] = np.concatenate([
-                self.strip_buf, self.layer_buf[:p.layer_beats], self.sample_buf[:samples]])
+            result["outputs"] = np.concatenate(self.strip_bufs + [
+                self.layer_buf[:p.layer_beats], self.sample_buf[:samples]])
             result["packet_beats"] = [beats for _, _, beats in p.packets[:received]]
         return result
 
     def _run_layers(self, deadline):
         """Feeds every layer and collects every output. Returns the number of
         packets received and the seconds spent on joining strips."""
-        p, dma = self.plan, self.dma
+        p, regs = self.plan, self.dma.mmio.array     # DMA registers, one element each
+        recv_status, recv_length = (RECV + DMA_STATUS) // 4, (RECV + DMA_LENGTH) // 4
+        send_status = (SEND + DMA_STATUS) // 4
         received = sent = 0
+        ready = 0                 # packets that the next layer may use
+        strips_waiting = []       # strips that arrived but are not joined yet
         joining = 0.0
-        sending = False
-        self._start_dma(RECV, *p.packets[0])
+        self._start_dma(regs, RECV, *p.packets[0])
         self.write(CTRL, CTRL_START)
         while received < len(p.packets):
-            state = dma.read(RECV + DMA_STATUS)
+            state = int(regs[recv_status])
             if state & DMA_ERRORS:
                 self._dma_failed("receiving", state)
             if state & DMA_IDLE:              # a layer output has arrived
-                name, start, beats = p.packets[received]
-                if dma.read(RECV + DMA_LENGTH) != beats * BEAT:
+                name, _, beats = p.packets[received]
+                if int(regs[recv_length]) != beats * BEAT:
                     self._dma_failed("receiving (wrong length)", state)
+                if received < len(p.strip_rows):
+                    strips_waiting.append(received)
+                else:
+                    ready = received + 1
                 received += 1
                 if received < len(p.packets):
-                    self._start_dma(RECV, *p.packets[received])
-                if name == "strips":
-                    t = time.perf_counter()
-                    self._join_strip(received - 1)
-                    joining += time.perf_counter() - t
-            if sent < len(p.feeds) and received >= p.feeds[sent][0]:
-                state = dma.read(SEND + DMA_STATUS) if sending else DMA_IDLE
+                    self._start_dma(regs, RECV, *p.packets[received])
+            state = 0
+            if sent < len(p.feeds) and ready >= p.feeds[sent][0]:
+                state = int(regs[send_status]) if sent else DMA_IDLE
                 if state & DMA_ERRORS:
                     self._dma_failed("sending", state)
-                if state & DMA_IDLE:          # the next layer's input is complete
-                    self._start_dma(SEND, *p.feeds[sent][1:])
-                    sending = True
-                    sent += 1
-            if received > p.first_sample_packet and self.read(STATUS) & EARLY_EXIT:
+            if state & DMA_IDLE:              # the next layer's input is complete
+                self._start_dma(regs, SEND, *p.feeds[sent][1:])
+                sent += 1
+            elif strips_waiting:              # nothing more urgent to do
+                t = time.perf_counter()
+                strip = strips_waiting.pop(0)
+                self._join_strip(strip)
+                ready = strip + 1
+                joining += time.perf_counter() - t
+            if self.early_exit and received > p.first_sample_packet and self.read(STATUS) & EARLY_EXIT:
                 if received == p.first_sample_packet + self.read(SAMPLES):
                     break
             if time.perf_counter() > deadline:
@@ -299,32 +345,40 @@ class Accelerator:
         because the accelerator only has 2x2 pooling."""
         p = self.plan
         first, rows = p.strip_rows[index]
-        _, start, beats = p.packets[index]
-        self.strip_buf.invalidate()
-        strip = self.strip_buf[start:start + beats].view(np.ndarray).view(np.int8)
-        strip = strip.reshape(p.strip_tiles, rows, p.map_columns, BEAT)
-        joined = self.joined_buf.view(np.ndarray).view(np.int8)
-        if not p.host_pool:
-            joined.reshape(self.map.shape)[:, first:first + rows] = strip
-        else:
-            self.map[:, first:first + rows] = strip
-            begin = max(0, (first - 1) // 2)       # pooled rows that became complete
-            end = pooled(first + rows)
-            m = self.map[:, 2 * begin:2 * end + 1]
-            m = np.maximum(np.maximum(m[:, 0:-2:2], m[:, 1:-1:2]), m[:, 2::2])
-            last = 2 * pooled(p.map_columns)
-            m = m[:, :, :last + 1]
-            joined = joined.reshape(p.strip_tiles, pooled(p.map_rows), pooled(p.map_columns), BEAT)
-            np.maximum(np.maximum(m[:, :, 0:-2:2], m[:, :, 1:-1:2]), m[:, :, 2::2],
-                       out=joined[:, begin:end])
+        begin, end = first, first + rows
+        if p.host_pool:                            # output rows that are complete now
+            begin, end = max(0, (first - 1) // 2), pooled(first + rows)
+        self.strip_bufs[index].invalidate()
+        tile_beats = p.joined_beats // p.strip_tiles
+        for tile in range(p.strip_tiles):
+            if FAST:
+                work = FAST.pool_rows if p.host_pool else FAST.copy_rows
+                work(self.row_address[tile].ctypes.data, begin, end, p.map_columns,
+                     self.joined_buf.ctypes.data + tile * tile_beats * BEAT)
+            else:
+                self._join_numpy(tile, begin, end, tile_beats)
         if index == len(p.strip_rows) - 1:
             self.joined_buf.flush()
 
-    def _start_dma(self, channel, name, start, beats):
-        address = self.buffers[name].physical_address + start * BEAT
-        self.dma.write(channel + DMA_ADDRESS, address & 0xFFFFFFFF)
-        self.dma.write(channel + DMA_ADDRESS + 4, address >> 32)
-        self.dma.write(channel + DMA_LENGTH, beats * BEAT)
+    def _join_numpy(self, tile, begin, end, tile_beats):
+        p = self.plan
+        strips = [buf.view(np.ndarray).view(np.int8).reshape(p.strip_tiles, -1, p.map_columns, BEAT)[tile]
+                  for buf in self.strip_bufs]
+        joined = self.joined_buf.view(np.ndarray).view(np.int8)[tile * tile_beats:(tile + 1) * tile_beats]
+        need = range(2 * begin, 2 * end + 1) if p.host_pool else range(begin, end)
+        m = np.concatenate([strip[max(need[0] - first, 0):max(need[-1] + 1 - first, 0)]
+                            for strip, (first, rows) in zip(strips, p.strip_rows)])
+        if p.host_pool:
+            m = np.maximum(np.maximum(m[0:-2:2], m[1:-1:2]), m[2::2])
+            m = m[:, :2 * pooled(p.map_columns) + 1]
+            m = np.maximum(np.maximum(m[:, 0:-2:2], m[:, 1:-1:2]), m[:, 2::2])
+        joined.reshape(-1, m.shape[1], BEAT)[begin:end] = m
+
+    def _start_dma(self, regs, channel, name, start, beats):
+        address = self.addresses[name] + start * BEAT
+        regs[(channel + DMA_ADDRESS) // 4] = address & 0xFFFFFFFF
+        regs[(channel + DMA_ADDRESS) // 4 + 1] = address >> 32
+        regs[(channel + DMA_LENGTH) // 4] = beats * BEAT
 
     def _dma_failed(self, what, state):
         raise RuntimeError("DMA error while %s, DMA status 0x%x. Load the overlay again." % (what, state))
@@ -418,7 +472,7 @@ class Plan:
                 first_row = conv_row * d["stride"] - layers[0]["pad_t"] + d["pad_t"]
                 self.feeds.append((0, "image", first_row * self.width, in_beats))
                 self.height = first_row + d["H_in"]
-                self.packets.append(("strips", self.strip_beats, out_beats))
+                self.packets.append(("strip%d" % len(self.strip_rows), 0, out_beats))
                 self.strip_rows.append((conv_row // half, rows))
                 self.strip_beats += out_beats
                 conv_row += d["H_out"]

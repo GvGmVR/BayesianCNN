@@ -1,4 +1,13 @@
 board/dronet_real.npz contains work of others, all under the MIT License below.
+board/dronet_finetuned.npz contains the same images and weights derived from the
+same DroNet weights, and has an additional condition, see the next paragraph.
+
+board/dronet_finetuned.npz: NON-COMMERCIAL USE ONLY. The weights were trained
+further with photos of the KITTI Vision Benchmark Suite (Geiger, Lenz, Stiller,
+Urtasun, www.cvlibs.net/datasets/kitti), which are licensed under
+Creative Commons Attribution-NonCommercial-ShareAlike 3.0
+(creativecommons.org/licenses/by-nc-sa/3.0). The published DroNet was the
+teacher. No KITTI photo is included.
 
 Weights: converted to 8 bits from model/model_weights.h5 in
 github.com/uzh-rpg/rpg_public_dronet
